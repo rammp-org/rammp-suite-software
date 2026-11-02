@@ -15,7 +15,9 @@
 #define CAM1_PWDN		0xa0	/* PAC.00 */
 #define CAM1_VDD_EN		5	/* gpio_xten line 5 */
 
-#define CAM_PORT		6
+#define CAM_PORT		6	/* NVCSI port G (serial_g): NVCSI and sensor endpoints */
+#define CAM_VI_STREAM		5	/* tegra-capture-vi wants the NVCSI *stream* (brick 3 = 5), not
+					 * the port; 6 is out of range and NULL-derefs at boot */
 #define CAM_LANES		4
 #define CAM_VC_ID		1
 #define CAM_LINK		1
@@ -136,7 +138,7 @@
 						reg = <0>;
 						vi_in0: endpoint {
 							vc-id = <CAM_VC_ID>;
-							port-index = <CAM_PORT>;
+							port-index = <CAM_VI_STREAM>;
 							bus-width = <CAM_LANES>;
 							remote-endpoint = <&csi_0_out>;
 						};

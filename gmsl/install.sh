@@ -4,8 +4,10 @@
 # - modules -> /opt/rammp/gmsl, loaded at boot by rammp-gmsl.service. They stay out of
 #   /lib/modules on purpose: TechNexion's serdes core exports the same symbol names as the
 #   maxim-serdes modules Seeed ships there, and depmod would mix the two up.
-# - the merged DTB -> /boot/dtb, booted by a new extlinux entry "gmsl" made the DEFAULT.
-#   The "primary" entry is left as it was; extlinux.conf is backed up first.
+#   The unit only runs when the camera's device-tree node exists, i.e. on the "gmsl" entry.
+# - the merged DTB -> /boot/dtb, booted by a new extlinux entry "gmsl". DEFAULT is left alone:
+#   pick "gmsl" in the boot menu (needs a monitor or the serial console), so a bad device tree
+#   costs one power cycle instead of a headless machine that won't boot.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 
@@ -19,6 +21,7 @@ cat >/etc/systemd/system/rammp-gmsl.service <<'UNIT'
 [Unit]
 Description=TechNexion VLS-GM2 GMSL camera drivers (rammp-suite-software/gmsl)
 After=systemd-modules-load.service
+ConditionPathExists=/proc/device-tree/bus@0/i2c@c250000/tevs@4a
 
 [Service]
 Type=oneshot
@@ -46,7 +49,6 @@ if ! grep -q "^LABEL gmsl$" "$conf"; then
             sub(/(\n[ \t]*LINUX [^\n]*)/, "&\n      FDT " fdt, block)
             printf "\n%s", block
         }' "$conf" >"$conf.new"
-    sed -i 's/^DEFAULT .*/DEFAULT gmsl/' "$conf.new"
     mv "$conf.new" "$conf"
 fi
-echo "installed; reboot to load. Fallback: pick 'primary' in the boot menu, or restore $conf.bak-*"
+echo "installed; to test, reboot and pick the 'gmsl' entry in the L4T boot menu"
