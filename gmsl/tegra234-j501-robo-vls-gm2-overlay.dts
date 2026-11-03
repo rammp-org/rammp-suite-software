@@ -26,12 +26,12 @@
 #define CAM0_LANES_STRING	"4"
 #define CAM0_SINTERFACE		"serial_g"
 #define CAM0_LANE_POLARITY	"0"
-#define CAM0_PIXEL_CLK		"140000000"
+#define CAM0_PIXEL_CLK		"200000000"	/* TechNexion AGX Orin value (J401 uses 140M) */
 #define CAM0_SERDES_LINK_FREQ	"1250000000"
 
 
 #define DES_LINK_FREQ			1250000000
-#define TEVS_LINK_FREQ			280000000
+#define TEVS_LINK_FREQ			400000000	/* 800 Mb/s per lane; 280M caps 1920x1200 at ~30 fps */
 
 #define TEVS_MODE_COMMON(LANES, SINTERFACE, LANE_POLARITY, PIXEL_CLK, SERDES_LINK_FREQ)	\
 	mclk_khz = "24000";							\
