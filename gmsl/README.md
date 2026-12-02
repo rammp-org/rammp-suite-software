@@ -81,7 +81,12 @@ The old modules stay in `/opt/rammp/gmsl.prev`.
 | Source | Revision |
 |---|---|
 | TechNexion `tn-jetson-camera-driver` | `70761b3` (`tn_l4t-r36.4.ga_kernel-5.15`) |
-| Seeed `Linux_for_Tegra` camera headers (`source/nvidia-oot/include`) | `798d023` (`r36.4.3`) |
+| Seeed `Linux_for_Tegra` camera headers (`source/nvidia-oot/include`) | `def3d7f` (`r36.4.4`) |
 
 These are the revisions behind the modules in `/opt/rammp/gmsl` today. Override them with `TN_REV=` or
 `SEEED_REV=` on `build.sh`.
+
+**Frame rate.** `TEVS_LINK_FREQ` (default 280 MHz, the rate tested on snorlax) sets each camera's MIPI
+rate, which the driver writes into the camera at boot. 280 MHz carries 1920 × 1200 at 30 fps, not 60.
+`TEVS_LINK_FREQ=400000000 gmsl/build.sh …` is TechNexion's AGX Orin value, for 60 fps. It is untested
+here, and its DTB is named `…-l400.dtb` so it can't be mistaken for the tested one.

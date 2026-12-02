@@ -15,9 +15,14 @@ set -euo pipefail
 TN_REPO=${TN_REPO:-https://github.com/TechNexion-Vision/tn-jetson-camera-driver.git}
 TN_REV=${TN_REV:-70761b362acb36b0a7d788befa83654baaf27074}       # tn_l4t-r36.4.ga_kernel-5.15, 2026-09-10
 SEEED_REPO=${SEEED_REPO:-https://github.com/Seeed-Studio/Linux_for_Tegra.git}
-SEEED_REV=${SEEED_REV:-798d0238554f3385e185ef3610025dbbba0c54f0} # r36.4.3: the camera headers Seeed's image is built with
+SEEED_REV=${SEEED_REV:-def3d7ff8fbb34cea0b6b43c89a7aae1872651ef} # r36.4.4: the camera headers Seeed's image is built with
 KREL=${KREL:-$(uname -r)}
 BASE_DTB=${BASE_DTB:-/boot/dtb/kernel_tegra234-j501x-0000+p3701-0005-recomputer-robo.dtb}  # Seeed's stock DTB
+# Camera MIPI clock (Hz; the TEVS ISP sends 2x this per lane). 280 MHz is what has run on snorlax: enough
+# for 1920x1200 UYVY at 30 fps, not 60 (4 x 560 Mb/s < 60 fps' 2.2 Gb/s plus blanking). 400 MHz is
+# TechNexion's AGX Orin value and the driver's default; untested here, and four such cameras on one
+# deserializer at 60 fps would come close to its 4 x 2.5 Gb/s CSI output.
+TEVS_LINK_FREQ=${TEVS_LINK_FREQ:-280000000}
 
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/build
@@ -31,6 +36,7 @@ done
 
 ports=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import overlay; print(" ".join(map(str, overlay.parse_ports(sys.argv[2:]))))' "$here" "$@")
 name=tevs-p$(echo $ports | tr -d ' ')
+[ "$TEVS_LINK_FREQ" = 280000000 ] || name=$name-l$((TEVS_LINK_FREQ / 1000000))
 mkdir -p "$build"/{src,modules,dtb}
 
 # --- sources, at pinned revisions ---------------------------------------------------------------
@@ -84,7 +90,7 @@ rev=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo nogit)
 git -C "$here" diff --quiet HEAD -- . 2>/dev/null || rev="$rev+dirty"
 tag="$rev $(date +%Y-%m-%dT%H:%M)"
 out=$build/dtb/$name
-python3 "$here/overlay.py" $ports --tag "$tag" >"$out.dts"
+python3 "$here/overlay.py" $ports --tag "$tag" --tevs-link-freq "$TEVS_LINK_FREQ" >"$out.dts"
 dtc -@ -q -I dts -O dtb -o "$out.dtbo" "$out.dts"
 dtb=$build/dtb/$(basename "${BASE_DTB%.dtb}")-$name.dtb
 fdtoverlay -i "$BASE_DTB" -o "$dtb" "$out.dtbo"

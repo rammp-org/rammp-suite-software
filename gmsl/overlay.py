@@ -12,7 +12,7 @@ A port is one GMSL link: port = 4 * deserializer + link (links A-D = 0-3):
 
 Only the listed ports get nodes, so the cameras can be brought up one at a time.
 
-Board wiring, from Seeed's tegra234-seeed-gmsl-recomputer-robo-*-overlay (Linux_for_Tegra r36.4.3) and
+Board wiring, from Seeed's tegra234-seeed-gmsl-recomputer-robo-*-overlay (Linux_for_Tegra r36.4.x) and
 the working one-camera gm2 overlay (port 5):
 - MAX96712 0 at 0x29 on i2c@3190000, reset GPIO PH.03, PWDN PH.06, VDD gpio_xten 14; MIPI PHY 1 -> CSI
   port C (serial_c, 4 lanes).
@@ -42,7 +42,7 @@ POSITION = ["topleft", "topright", "bottomleft", "bottomright"]
 LINKS = "ABCD"
 
 DES_LINK_FREQ = 1250000000  # GMSL2 MIPI output, per lane
-TEVS_LINK_FREQ = 280000000
+TEVS_LINK_FREQ = 280000000  # camera MIPI clock; build.sh's TEVS_LINK_FREQ explains the choice
 MODES = [(3280, 2464, 21), (3280, 1848, 28), (1920, 1080, 30), (1640, 1232, 30), (1280, 720, 60), (640, 480, 60)]
 
 
@@ -51,12 +51,12 @@ def port_info(p):
     return d, link, DES[d]
 
 
-def mode_nodes(sinterface, indent):
+def mode_nodes(sinterface, indent, pix_clk):
     # TEVS reports its own modes to V4L2; these only satisfy tegracam's parser (copied from the gm2 overlay).
     common = dict(mclk_khz="24000", num_lanes="4", tegra_sinterface=sinterface, lane_polarity="0", phy_mode="DPHY",
                   discontinuous_clk="no", dpcm_enable="false", cil_settletime="0", mode_type="yuv", pixel_phase="uyvy",
                   csi_pixel_bit_depth="16", readout_orientation="90", line_length="3448", inherent_gain="1",
-                  mclk_multiplier="9.33", pix_clk_hz="140000000", serdes_link_freq=str(DES_LINK_FREQ),
+                  mclk_multiplier="9.33", pix_clk_hz=str(pix_clk), serdes_link_freq=str(DES_LINK_FREQ),
                   gain_factor="16", framerate_factor="1000000", exposure_factor="1000000", min_gain_val="16",
                   max_gain_val="170", step_gain_val="1", default_gain="16", min_hdr_ratio="1", max_hdr_ratio="1",
                   min_framerate="2000000", step_framerate="1", min_exp_time="13", max_exp_time="683709",
@@ -71,7 +71,9 @@ def mode_nodes(sinterface, indent):
     return "\n".join(out)
 
 
-def generate(ports, tag=""):
+def generate(ports, tag="", tevs_link_freq=TEVS_LINK_FREQ):
+    # tevs_main.c: pixel_rate = link_freq * 2 * lanes / 16 bits; 280 MHz -> 140 MHz, 400 -> 200
+    pix_clk = tevs_link_freq * 2 * 4 // 16
     ports = sorted(set(ports))
     used_des = sorted({port_info(p)[0] for p in ports})
     L = []
@@ -205,14 +207,14 @@ def generate(ports, tag=""):
             w(f'\t\t\t\t\t\tdevnode = "video{ports.index(p)}";')
             w('\t\t\t\t\t\tphysical_w = "3.680";\n\t\t\t\t\t\tphysical_h = "2.760";')
             w('\t\t\t\t\t\tsensor_model = "tevs";\n\t\t\t\t\t\tuse_sensor_mode_id = "false";')
-            w(mode_nodes(DES[d]["sinterface"], "\t\t\t\t\t\t"))
+            w(mode_nodes(DES[d]["sinterface"], "\t\t\t\t\t\t", pix_clk))
             w("\t\t\t\t\t\tports {\n\t\t\t\t\t\t\t#address-cells = <1>;\n\t\t\t\t\t\t\t#size-cells = <0>;")
             w("\t\t\t\t\t\t\tport@0 {\n\t\t\t\t\t\t\t\treg = <0>;")
             w(f"\t\t\t\t\t\t\t\ttevs_p{p}_out: endpoint {{")
             w(f"\t\t\t\t\t\t\t\t\tport-index = <{DES[d]['csi_port']}>;")
             w("\t\t\t\t\t\t\t\t\tbus-width = <4>;")
             w(f"\t\t\t\t\t\t\t\t\tremote-endpoint = <&csi_{ports.index(p)}_in>;")
-            w(f"\t\t\t\t\t\t\t\t\tlink-frequencies = /bits/ 64 <{TEVS_LINK_FREQ}>;")
+            w(f"\t\t\t\t\t\t\t\t\tlink-frequencies = /bits/ 64 <{tevs_link_freq}>;")
             w("\t\t\t\t\t\t\t\t};\n\t\t\t\t\t\t\t};\n\t\t\t\t\t\t};")
             w("\t\t\t\t\t};")
         w("\t\t\t\t};")
@@ -267,9 +269,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ports", nargs="+", help="GMSL ports 0-7 (4 * deserializer + link)")
     ap.add_argument("--tag", default="", help="build id stored in the DTB (rammp,gmsl-build)")
+    ap.add_argument("--tevs-link-freq", type=int, default=TEVS_LINK_FREQ,
+                    help="camera MIPI clock in Hz; the sensor is set to 2x this per lane (default %(default)s)")
     ap.add_argument("--check-dtc", action="store_true", help="compile with dtc to /dev/null as a syntax check")
     a = ap.parse_args()
-    dts = generate(parse_ports(a.ports), a.tag)
+    dts = generate(parse_ports(a.ports), a.tag, a.tevs_link_freq)
     if a.check_dtc:
         r = subprocess.run(["dtc", "-@", "-q", "-I", "dts", "-O", "dtb", "-o", "/dev/null", "-"], input=dts, text=True)
         sys.exit(r.returncode)
