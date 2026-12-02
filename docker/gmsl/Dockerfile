@@ -5,11 +5,16 @@ FROM ghcr.io/rammp-org/rammp-base:2.3.0-jp6
 # Stock GStreamer and its Python bindings. NVIDIA's elements (nvv4l2camerasrc, nvvidconv, nvjpegenc)
 # and the libraries under them are not installed here: the NVIDIA container runtime mounts the
 # host's, which match the host's L4T and kernel (/etc/nvidia-container-runtime/host-files-for-container.d).
+# It mounts nothing unless NVIDIA_VISIBLE_DEVICES is set (NVIDIA's own L4T images set it; rammp-base
+# does not). libegl1 and libgles2 are the glvnd loaders: the runtime brings only NVIDIA's vendor halves
+# (tegra-egl/libEGL_nvidia.so.0, 10_nvidia.json), and nvbufsurftransform needs EGL even headless
+# ("Could not get EGL display connection" without them). Tested on snorlax 2026-12-02.
+ENV NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=all
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
-    python3-yaml v4l-utils \
+    libegl1 libgles2 python3-yaml v4l-utils \
  && rm -rf /var/lib/apt/lists/*
 
 COPY gmsl_camera.py gmsl_lookup.py /opt/rammp/gmsl/
