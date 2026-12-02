@@ -16,7 +16,10 @@
 #           network_mode: host
 #           ipc: host
 #           volumes: [/dev:/dev]
-#           user: "1000:44"          # gid 44 = video: /dev/video* is root:video 0660
+#           user: "1000:44"          # gid 44 = video: /dev/video*, /dev/nvmap, /dev/nvgpu are root:video 0660
+#           # render (gid 104 on snorlax; `getent group render`): NVIDIA's EGL opens /dev/dri/renderD128,
+#           # and without it nvbufsurftransform fails ("EGL failed to initialize", exit 255).
+#           group_add: ["104"]
 #           environment: {ROS_DOMAIN_ID: "0", HOME: /tmp}
 #           # Only to rename: topics default to /gmsl_camera/..., frames follow the node name.
 #           command: [--ros-args, -r, __node:=fisheye_front_left]

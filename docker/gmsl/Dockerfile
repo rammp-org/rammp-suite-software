@@ -8,7 +8,8 @@ FROM ghcr.io/rammp-org/rammp-base:2.3.0-jp6
 # It mounts nothing unless NVIDIA_VISIBLE_DEVICES is set (NVIDIA's own L4T images set it; rammp-base
 # does not). libegl1 and libgles2 are the glvnd loaders: the runtime brings only NVIDIA's vendor halves
 # (tegra-egl/libEGL_nvidia.so.0, 10_nvidia.json), and nvbufsurftransform needs EGL even headless
-# ("Could not get EGL display connection" without them). Tested on snorlax 2026-12-02.
+# ("Could not get EGL display connection" without them). A non-root container user also needs the host's
+# render group for /dev/dri/renderD128 (--group-add <gid>, gmsl.yaml). Tested on snorlax 2026-12-02.
 ENV NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=all
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
