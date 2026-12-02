@@ -10,6 +10,7 @@ Code & Drivers for the sensors on RAMMP.
 | Intel RealSense D405 | `ghcr.io/rammp-org/rammp-suite-software/realsense` | `ros-humble-realsense2-camera` | `serial_no`, `usb_port_id`, `device_type` | `-r __node:=wrist_camera` |
 | Intel RealSense D435i | `ghcr.io/rammp-org/rammp-suite-software/d435i` | `ros-humble-realsense2-camera` | `serial_no`, `usb_port_id`, `device_type` | `-r __node:=wrist_camera` |
 | Luxonis OAK-D Pro PoE, OAK-D Pro W PoE | `ghcr.io/rammp-org/rammp-suite-software/oak` | `depthai_ros_driver_v3` from [our fork](https://github.com/SwapnilPande/depthai-ros/tree/humble-develop), on the 3.3.0 apt release | `driver.i_ip`, `driver.i_device_id`, `driver.i_usb_port_id` | `-r __node:=wrist_camera` |
+| TechNexion VLS-GM2-AR0234-C-S191 (GMSL, TEVS) | `ghcr.io/rammp-org/rammp-suite-software/gmsl` | `gmsl_camera.py` in the image (GStreamer on the host's NVIDIA elements) | `port` (GMSL link 0-7) | `-r __node:=fisheye_front_left` |
 
 Every driver ships as an arm64 apt package from `packages.ros.org`, so each
 Dockerfile is `rammp-base`, one `apt install`, and one defaults file — no
@@ -48,8 +49,11 @@ node shows as crashed rather than running.
 
 ## GMSL fisheye cameras
 
-The six TechNexion VLS-GM2 fisheyes are kernel drivers and a device tree, not a container: see
-[`gmsl/README.md`](gmsl/README.md) to build and install them on the robot, one camera at a time.
+The six TechNexion VLS-GM2 fisheyes need kernel drivers and a device tree on the host, which no
+container can provide: [`gmsl/README.md`](gmsl/README.md) builds and installs them on the robot,
+one camera at a time. The `gmsl` image then runs one camera per container, picked by its GMSL
+`port`, and needs `runtime: nvidia` for the Jetson's capture and JPEG elements. A camera that is not
+up exits 1 and shows as crashed in sheppy, the others keep running.
 
 ```bash
 make build              # every image, tagged :dev

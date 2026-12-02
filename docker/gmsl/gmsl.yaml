@@ -1,0 +1,57 @@
+# TechNexion VLS-GM2 (TEVS) GMSL camera defaults. Every value below is a ROS parameter of
+# gmsl_camera.py, and the image's entrypoint already runs the node with this file, so a deployment
+# overrides any of them from sheppy's `params:` block (a later --params-file wins). One container
+# per camera; a camera that is not up exits 1 and shows as crashed, the others keep running.
+#
+#   - name: fisheye_front_left
+#     select: single
+#     alternatives:
+#       - id: tevs_gmsl_docker
+#         kind: docker
+#         container:
+#           image: ghcr.io/rammp-org/rammp-suite-software/gmsl:<tag>
+#           # V4L2 capture plus NVIDIA's capture, convert and JPEG elements, which the runtime mounts
+#           runtime: nvidia
+#           privileged: true
+#           network_mode: host
+#           ipc: host
+#           volumes: [/dev:/dev]
+#           user: "1000:44"          # gid 44 = video: /dev/video* is root:video 0660
+#           environment: {ROS_DOMAIN_ID: "0", HOME: /tmp}
+#           # Only to rename: topics default to /gmsl_camera/..., frames follow the node name.
+#           command: [--ros-args, -r, __node:=fisheye_front_left]
+#         params:
+#           port: 5
+#           fps: 15
+#
+# The host must boot a device tree with that port (gmsl/README.md); `python3 gmsl/check.py` on the
+# host shows which ports are up.
+/**:
+  ros__parameters:
+    # Which camera: its GMSL port, 0-7 = 4 * deserializer + link (gmsl/README.md). Not /dev/videoN:
+    # video numbers follow probe order and move as cameras are added. -1 = unset (the node exits).
+    port: -1
+    # Or a device path, bypassing the port lookup (also skips setting the sensor's frame rate).
+    device: ""
+    # Capture mode. The AR0234 does 1920x1200, 1920x1080, 1280x720 and 640x480, each at 5-60 fps
+    # (640x480 and 1280x720 up to 120).
+    width: 1920
+    height: 1200
+    fps: 30
+    # image_raw/compressed: JPEG at the capture size, encoded on the Jetson's NVJPG.
+    jpeg_quality: 85
+    # image_raw: bgr8 scaled by this on the VIC; 0 = no raw topic. 0.5 = 960x600, ~1.7 MB a frame.
+    # camera_info is for image_raw's size when it is on, else for the JPEG's.
+    raw_scale: 0.5
+    # Kannala-Brandt intrinsics (ROS camera_calibration yaml, distortion_model equidistant, 4
+    # coefficients), e.g. file:///config/robot/fisheye/<camera>.yaml. Empty = the S191 lens'
+    # nominal values (f 727 px at 1920x1200, centred), not a calibration.
+    camera_info_url: ""
+    # Frames: <node> (body axes; the deployment's transforms/cameras.yaml mounts it) and
+    # <node>_optical_frame under it, published on /tf_static. Empty = from the node name.
+    base_frame: ""
+    frame_id: ""
+    # Exit 1 when no frame arrives within ready_timeout s of start, or none for stall_timeout s
+    # after that, so a camera that is not there shows as crashed. 0 = never.
+    ready_timeout: 20.0
+    stall_timeout: 5.0

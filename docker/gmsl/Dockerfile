@@ -1,0 +1,23 @@
+# TechNexion VLS-GM2 (TEVS) GMSL camera, one per container. The kernel side (drivers and device tree)
+# is the host's: gmsl/README.md. This image only captures from the camera's /dev/videoN.
+FROM ghcr.io/rammp-org/rammp-base:2.3.0-jp6
+
+# Stock GStreamer and its Python bindings. NVIDIA's elements (nvv4l2camerasrc, nvvidconv, nvjpegenc)
+# and the libraries under them are not installed here: the NVIDIA container runtime mounts the
+# host's, which match the host's L4T and kernel (/etc/nvidia-container-runtime/host-files-for-container.d).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+    python3-yaml v4l-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY gmsl_camera.py gmsl_lookup.py /opt/rammp/gmsl/
+COPY gmsl.yaml /etc/rammp/gmsl/gmsl.yaml
+
+# The whole default invocation is the entrypoint, so a bare `docker run` brings a camera up at
+# /gmsl_camera/... and anything a deployment appends is an override: sheppy adds
+# `--ros-args --params-file` for its `params:` block (`port` picks the camera), and a `command:` of
+# `--ros-args -r __node:=fisheye_front_left` moves the topics and names the frames.
+ENTRYPOINT ["/ros_entrypoint.sh", "python3", "/opt/rammp/gmsl/gmsl_camera.py", \
+            "--ros-args", "--params-file", "/etc/rammp/gmsl/gmsl.yaml"]
