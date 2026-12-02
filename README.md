@@ -46,6 +46,11 @@ So the OAK image exits 1 if the driver is not ready within
 `RAMMP_OAK_READY_TIMEOUT` seconds (default 60, `0` = wait forever), and the
 node shows as crashed rather than running.
 
+## GMSL fisheye cameras
+
+The six TechNexion VLS-GM2 fisheyes are kernel drivers and a device tree, not a container: see
+[`gmsl/README.md`](gmsl/README.md) to build and install them on the robot, one camera at a time.
+
 ```bash
 make build              # every image, tagged :dev
 make gemini             # just one
