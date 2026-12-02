@@ -31,7 +31,11 @@ build=$here/build
 for t in git make gcc dtc fdtoverlay fdtget readelf python3; do
 	command -v $t >/dev/null || { echo "missing $t (apt install device-tree-compiler build-essential git)" >&2; exit 1; }
 done
-[ -d /lib/modules/$KREL/build ] || { echo "no kernel headers for $KREL (/lib/modules/$KREL/build)" >&2; exit 1; }
+# Kernel build tree. On Seeed's image /lib/modules/<release>/build is a dangling link to their CI machine;
+# the headers package (nvidia-l4t-kernel-headers) puts the tree here.
+KDIR=${KDIR:-/usr/src/linux-headers-$KREL-ubuntu22.04_aarch64/3rdparty/canonical/linux-jammy/kernel-source}
+[ -f "$KDIR/Makefile" ] || KDIR=/lib/modules/$KREL/build
+[ -f "$KDIR/Makefile" ] || { echo "no kernel build tree for $KREL: install nvidia-l4t-kernel-headers, or set KDIR=" >&2; exit 1; }
 [ -f "$BASE_DTB" ] || { echo "no base DTB $BASE_DTB (set BASE_DTB=)" >&2; exit 1; }
 
 ports=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import overlay; print(" ".join(map(str, overlay.parse_ports(sys.argv[2:]))))' "$here" "$@")
@@ -67,7 +71,7 @@ if [ "$(cat "$build/modules/STAMP" 2>/dev/null)" != "$stamp" ]; then
 	src=$build/src/tn-jetson-camera-driver
 	git -C "$src" clean -qfdx   # stale objects from another kernel
 	python3 "$here/symvers.py" "/lib/modules/$KREL/updates" >"$build/modules/installed.symvers"
-	make -C "/lib/modules/$KREL/build" M="$src" -j"$(nproc)" modules \
+	make -C "$KDIR" M="$src" -j"$(nproc)" modules \
 		KBUILD_EXTRA_SYMBOLS="$build/modules/installed.symvers" \
 		KCFLAGS="-I$build/src/seeed-l4t/source/nvidia-oot/include -I/usr/src/nvidia/nvidia-oot/include" \
 		>"$build/modules/build.log" 2>&1 || { tail -30 "$build/modules/build.log"; echo "module build failed: $build/modules/build.log" >&2; exit 1; }
