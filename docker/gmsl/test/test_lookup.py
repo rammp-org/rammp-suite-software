@@ -22,6 +22,8 @@ def robot(tmp_path):
     for n, ctrl in [(3, "3190000.i2c"), (7, "c250000.i2c"), (9, "i2c-7-mux (chan_id 1)")]:
         write(f"{sysfs}/bus/i2c/devices/i2c-{n}/name", ctrl + "\n")
     write(f"{dt}/bus@0/i2c@c250000/tevs@4a/technexion,gmsl-des-channel", (1).to_bytes(4, "big"))
+    for m in range(6):  # the gm2 tree's six modes
+        write(f"{dt}/bus@0/i2c@c250000/tevs@4a/mode{m}/num_lanes", "4")
     write(f"{sysfs}/class/video4linux/video0/name", "vi-output, tevs 7-004a\n")
     write(f"{sysfs}/class/video4linux/v4l-subdev0/name", "13e00000.host1x:nvcsi@15a00000-\n")
     write(f"{sysfs}/class/video4linux/v4l-subdev1/name", "tevs 7-004a\n")
@@ -43,6 +45,8 @@ def test_port_in_device_tree_but_not_probed(robot):
     sysfs, dt = robot
     # gmsl/overlay.py's addressing: link A of deserializer 0 is tevs@4a on i2c@3190000
     write(f"{dt}/bus@0/i2c@3190000/tevs@4a/technexion,gmsl-des-channel", (0).to_bytes(4, "big"))
+    for m in range(4):
+        write(f"{dt}/bus@0/i2c@3190000/tevs@4a/mode{m}/num_lanes", "4")
     with pytest.raises(gl.CameraNotFound, match=r"port 0 \(tevs 3-004a\): not probed"):
         gl.resolve(0, sysfs, dt)
 
@@ -50,11 +54,23 @@ def test_port_in_device_tree_but_not_probed(robot):
 def test_video_numbers_follow_probe_order_not_ports(robot):
     sysfs, dt = robot
     write(f"{dt}/bus@0/i2c@c250000/tevs@4b/technexion,gmsl-des-channel", (2).to_bytes(4, "big"))
+    for m in range(4):
+        write(f"{dt}/bus@0/i2c@c250000/tevs@4b/mode{m}/num_lanes", "4")
     # port 6 probed first and took video0; port 5 is now video1
     write(f"{sysfs}/class/video4linux/video0/name", "vi-output, tevs 7-004b\n")
     write(f"{sysfs}/class/video4linux/video1/name", "vi-output, tevs 7-004a\n")
     assert gl.resolve(5, sysfs, dt)[0] == "/dev/video1"
     assert gl.resolve(6, sysfs, dt)[0] == "/dev/video0"
+
+
+def test_too_few_modes_refuses_to_stream(robot):
+    """The gm8 tree: one mode per camera. Streaming it panicked the kernel twice on 2026-12-02."""
+    sysfs, dt = robot
+    import shutil
+    for m in range(1, 6):
+        shutil.rmtree(f"{dt}/bus@0/i2c@c250000/tevs@4a/mode{m}")
+    with pytest.raises(gl.CameraNotFound, match="refusing to stream.*1 sensor mode"):
+        gl.resolve(5, sysfs, dt)
 
 
 def test_bad_port():

@@ -37,16 +37,28 @@ def i2c_bus(controller, sysfs="/sys"):
     return None
 
 
-def tevs_address(port, dt=DT):
-    """I2C address of the TEVS node serving this port in the booted device tree, or None."""
+# The TEVS driver's AR0234 formats. camera_common.c picks the DT mode by the format's index in that list,
+# so a TEVS node with fewer modes makes stream-on read past them, turn deskew on from garbage and panic
+# the kernel in nvcsi_deskew_setup (the gm8 tree had one mode).
+TEVS_FORMATS = 4
+
+
+def tevs_node(port, dt=DT):
+    """Device-tree path of the TEVS node serving this port in the booted tree, or None."""
     des, link = divmod(port, 4)
-    for node in glob.glob(f"{dt}/bus@0/i2c@{DES_BUS[des].split('.')[0]}/tevs@*"):
+    for node in sorted(glob.glob(f"{dt}/bus@0/i2c@{DES_BUS[des].split('.')[0]}/tevs@*")):
         try:
             if int.from_bytes(_read(f"{node}/technexion,gmsl-des-channel"), "big") == link:
-                return int(node.rsplit("@", 1)[1], 16)
+                return node
         except (OSError, ValueError):
             continue
     return None
+
+
+def tevs_address(port, dt=DT):
+    """I2C address of the TEVS node serving this port in the booted device tree, or None."""
+    node = tevs_node(port, dt)
+    return int(node.rsplit("@", 1)[1], 16) if node else None
 
 
 def tevs_entities(sysfs="/sys"):
@@ -74,6 +86,11 @@ def resolve(port, sysfs="/sys", dt=DT):
     if addr is None:
         raise CameraNotFound(f"port {port}: the booted device tree has no camera on it "
                              f"(boot a gmsl/build.sh tree that includes port {port}). TEVS cameras up: {up}")
+    modes = len(glob.glob(f"{tevs_node(port, dt)}/mode[0-9]*"))
+    if modes < TEVS_FORMATS:
+        raise CameraNotFound(f"port {port}: refusing to stream: its device-tree node has {modes} sensor mode(s), "
+                             f"the driver {TEVS_FORMATS} formats, and stream-on would read past them and panic the "
+                             "kernel (nvcsi_deskew_setup). Boot a gmsl/build.sh device tree.")
     name = f"tevs {bus}-{addr:04x}"
     if name not in entities or "video" not in entities[name]:
         raise CameraNotFound(f"port {port} ({name}): not probed: no camera on the link, or it failed to "

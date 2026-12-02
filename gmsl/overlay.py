@@ -43,7 +43,12 @@ LINKS = "ABCD"
 
 DES_LINK_FREQ = 1250000000  # GMSL2 MIPI output, per lane
 TEVS_LINK_FREQ = 280000000  # camera MIPI clock; build.sh's TEVS_LINK_FREQ explains the choice
-MODES = [(3280, 2464, 21), (3280, 1848, 28), (1920, 1080, 30), (1640, 1232, 30), (1280, 720, 60), (640, 480, 60)]
+# One mode per TEVS AR0234 format, in the driver's order (tevs_tbls.h ar0234_frmfmt), with its top rate.
+# The order and the count matter: on stream-on, camera_common.c sets mode_prop_idx to the format's index in
+# the *driver's* list and csi.c reads sensor_modes[mode_prop_idx] from these nodes. With fewer nodes than
+# formats (the gm8 tree had one) that read runs off the array, the garbage turns deskew on, and
+# nvcsi_deskew_setup NULL-derefs (its device is never set up on this L4T): a kernel panic at stream start.
+MODES = [(640, 480, 120), (1280, 720, 120), (1920, 1080, 60), (1920, 1200, 60)]
 
 
 def port_info(p):
@@ -52,7 +57,7 @@ def port_info(p):
 
 
 def mode_nodes(sinterface, indent, pix_clk):
-    # TEVS reports its own modes to V4L2; these only satisfy tegracam's parser (copied from the gm2 overlay).
+    # TEVS reports its own modes to V4L2, but tegracam reads these by the same index (see MODES).
     common = dict(mclk_khz="24000", num_lanes="4", tegra_sinterface=sinterface, lane_polarity="0", phy_mode="DPHY",
                   discontinuous_clk="no", dpcm_enable="false", cil_settletime="0", mode_type="yuv", pixel_phase="uyvy",
                   csi_pixel_bit_depth="16", readout_orientation="90", line_length="3448", inherent_gain="1",

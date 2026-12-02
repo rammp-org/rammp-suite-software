@@ -95,6 +95,24 @@ def boot_info():
     return sorted(ports)
 
 
+# camera_common.c indexes the DT modes by the TEVS driver's format index (4 formats for the AR0234)
+TEVS_FORMATS = 4
+
+
+def mode_check():
+    """Warn about TEVS nodes with fewer DT modes than the driver has formats: streaming them panics."""
+    bad = []
+    for t in sorted(glob.glob(f"{DT}/bus@0/i2c@*/tevs@*")):
+        n = len(glob.glob(f"{t}/mode[0-9]*"))
+        if n < TEVS_FORMATS:
+            bad.append(f"{t[len(DT) + 7:]} ({n})")
+    if bad:
+        print(f"DANGER     TEVS nodes with fewer than {TEVS_FORMATS} modes: {', '.join(bad)}. Starting a stream at any "
+              "size but 640x480 reads past their modes and panics the kernel (nvcsi_deskew_setup). Do not stream; "
+              "boot a gmsl/build.sh tree.")
+    return not bad
+
+
 def modules():
     loaded = {l.split()[0] for l in open("/proc/modules")}
     state = "  ".join(f"{m} {'yes' if m in loaded else 'NO'}" for m in MODS)
@@ -228,13 +246,16 @@ def main():
     a = ap.parse_args()
     ports = boot_info()
     ports = a.ports or ports
+    safe = mode_check()
     modules()
     found = chain(ports) if ports else {}
     if not ports:
         print("no camera ports in this device tree")
     if a.links:
         links(ports)
-    if a.grab and found:
+    if a.grab and found and not safe:
+        print("\n--grab skipped: this device tree would panic the kernel on stream start (see DANGER above)")
+    elif a.grab and found:
         grab(found, a.grab)
     if a.dmesg:
         dmesg()
