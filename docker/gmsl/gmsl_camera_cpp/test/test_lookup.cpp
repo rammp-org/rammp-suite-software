@@ -155,4 +155,15 @@ TEST_F(Robot, PinholeCalibrationIsRefused) {
   EXPECT_NE(e.find("equidistant"), std::string::npos) << e;
 }
 
+// A camera that failed after stream-on stays refused (until a reboot empties /dev/shm); others don't.
+TEST_F(Robot, FailedCameraIsRefusedUntilReboot) {
+  const fs::path dir = root_ / "shm";
+  EXPECT_EQ(error_of([&] { gmsl::check_not_failed("port5", dir); }), "");
+  gmsl::mark_failed("port5", "port 5: no frame for 5.0 s", dir);
+  const auto e = error_of([&] { gmsl::check_not_failed("port5", dir); });
+  EXPECT_NE(e.find("port5 failed earlier in this boot (port 5: no frame for 5.0 s)"), std::string::npos) << e;
+  EXPECT_NE(e.find("reboot"), std::string::npos) << e;
+  EXPECT_EQ(error_of([&] { gmsl::check_not_failed("port4", dir); }), "");
+}
+
 }  // namespace

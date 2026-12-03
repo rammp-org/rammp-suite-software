@@ -76,6 +76,9 @@
     base_frame: ""
     frame_id: ""
     # Exit 1 when no frame arrives within ready_timeout s of start, or none for stall_timeout s
-    # after that, so a camera that is not there shows as crashed. 0 = never.
+    # after that, so a camera that is not there shows as crashed. 0 = never. A camera that fails this
+    # way (or with a pipeline error) after stream-on is then refused until the Jetson reboots, since
+    # streaming it again can panic the kernel (#22): the marker is /dev/shm/rammp-gmsl/port<N>.failed,
+    # shared with the host through `ipc: host`.
     ready_timeout: 20.0
     stall_timeout: 5.0

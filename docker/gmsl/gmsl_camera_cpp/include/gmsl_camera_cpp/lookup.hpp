@@ -171,6 +171,38 @@ inline Resolved resolve(int port, const fs::path &sysfs = "/sys", const fs::path
   return {it->second.video, it->second.subdev, name};
 }
 
+// A camera that failed after stream-on (stalled, pipeline error, no first frame) is refused until the
+// host reboots. A failed stream-on can leave NVIDIA's VI channel holding freed buffers, and the next
+// stream-on on it panicked the Jetson (rammp-suite-software#22). The marker lives in /dev/shm, a tmpfs
+// (empty after a reboot) that the container shares with the host (`ipc: host`), so a new container
+// sees it too. `key` is "port5", or the device's name for `device`.
+inline const char *const FAILED_DIR = "/dev/shm/rammp-gmsl";
+
+inline fs::path failed_marker(const std::string &key, const fs::path &dir = FAILED_DIR) {
+  return dir / (key + ".failed");
+}
+
+inline void mark_failed(const std::string &key, const std::string &why, const fs::path &dir = FAILED_DIR) {
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  std::ofstream(failed_marker(key, dir)) << why << "\n";
+}
+
+// Throws if `key` failed earlier in this boot.
+inline void check_not_failed(const std::string &key, const fs::path &dir = FAILED_DIR) {
+  const fs::path m = failed_marker(key, dir);
+  if (!fs::exists(m)) return;
+  std::string why;
+  try {
+    why = trim(read_file(m));
+  } catch (const std::exception &) {
+  }
+  throw CameraNotFound(key + " failed earlier in this boot (" + why + "), and streaming it again can panic the "
+                       "Jetson: refusing. Check the camera (gmsl/check.py --links on the host), then reboot the "
+                       "Jetson, which clears " + m.string() + ". Only if the failure was configuration, not the "
+                       "camera (e.g. EGL: the render group), delete that file instead.");
+}
+
 struct Intrinsics {
   int width = 1920, height = 1200;
   double fx = 727.0, fy = 727.0, cx = 960.0, cy = 600.0;  // TechNexion S191, nominal (datasheet FOV fit)

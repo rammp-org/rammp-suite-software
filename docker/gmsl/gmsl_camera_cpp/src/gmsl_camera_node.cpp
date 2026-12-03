@@ -7,7 +7,8 @@
 // video numbers follow probe order. The node exits 1, so sheppy shows this camera as crashed and the others
 // keep running, if the port has no camera, its device-tree node would panic the kernel on stream-on (fewer
 // than 4 modes), the intrinsics don't fit the capture's aspect ratio, no frame arrives within
-// `ready_timeout` s, or frames stop for `stall_timeout` s.
+// `ready_timeout` s, or frames stop for `stall_timeout` s. A camera that failed after stream-on is
+// refused until the Jetson reboots (lookup.hpp, FAILED_DIR): restarting it can panic the kernel.
 //
 // Publishes, under the node's name (rename with -r __node:=fisheye_front_left):
 //   ~/image_raw/compressed  sensor_msgs/CompressedImage, JPEG (NVJPG), the capture scaled by jpeg_scale
@@ -73,6 +74,12 @@ sensor_msgs::msg::CameraInfo camera_info(const gmsl::Intrinsics &in, int w, int 
   return m;
 }
 
+// "/dev/video4" -> "_dev_video4": a device path as a file name.
+std::string fs_name(std::string path) {
+  std::replace(path.begin(), path.end(), '/', '_');
+  return path;
+}
+
 int even(double v) { return std::max(2, int(std::lround(v / 2)) * 2); }
 
 }  // namespace
@@ -95,6 +102,9 @@ class GmslCamera : public rclcpp::Node {
     ready_timeout_ = num_param("ready_timeout", 20.0);
     stall_timeout_ = num_param("stall_timeout", 5.0);
 
+    // Refuse a camera that already failed after stream-on in this boot (lookup.hpp, FAILED_DIR).
+    fail_key_ = device.empty() ? "port" + std::to_string(port_) : "device" + fs_name(device);
+    gmsl::check_not_failed(fail_key_);
     gmsl::Resolved r;
     if (!device.empty()) {
       // Which DT node is behind a bare device path isn't known, so every camera's must be safe.
@@ -155,6 +165,7 @@ class GmslCamera : public rclcpp::Node {
     if (raw_w_) connect("raw", &GmslCamera::on_raw_cb);
 
     started_ = now_ns();
+    streaming_ = true;  // from here a failure may have left the VI channel unsafe: fail() marks it
     gst_element_set_state(pipeline_, GST_STATE_PLAYING);
     bus_thread_ = std::thread([this] { watch_bus(); });
     watchdog_ = create_wall_timer(std::chrono::seconds(1), [this] { watchdog(); });
@@ -295,6 +306,11 @@ class GmslCamera : public rclcpp::Node {
     bool expected = false;
     if (!failed_.compare_exchange_strong(expected, true)) return;
     RCLCPP_FATAL(get_logger(), "%s", why.c_str());
+    if (streaming_) {
+      gmsl::mark_failed(fail_key_, why);
+      RCLCPP_FATAL(get_logger(), "%s is refused until the Jetson reboots: %s", fail_key_.c_str(),
+                   gmsl::failed_marker(fail_key_).c_str());
+    }
     rclcpp::shutdown();
   }
 
@@ -332,7 +348,8 @@ class GmslCamera : public rclcpp::Node {
 
   int port_ = -1, width_ = 0, height_ = 0, fps_ = 0, jpeg_w_ = 0, jpeg_h_ = 0, raw_w_ = 0, raw_h_ = 0;
   double ready_timeout_ = 20, stall_timeout_ = 5;
-  std::string base_frame_, frame_id_;
+  std::string base_frame_, frame_id_, fail_key_;
+  std::atomic<bool> streaming_{false};
   sensor_msgs::msg::CameraInfo info_jpeg_, info_raw_;
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_jpeg_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr pub_info_;
