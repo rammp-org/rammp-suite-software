@@ -163,6 +163,17 @@ design.
 **Check:** `calibrate/bev_view.py --dataset <dataset> --calib <calibration.json>` renders a bird's-eye view
 of the floor from all cameras into `results/bev/`. Lines and kerbs must run straight across camera seams.
 
+**A clean view to look at:** `calibrate/bev_render.py --dataset <dataset> --calib <calibration.json> --chair
+<rammp-deployments>/<deployment>/config/robots/<robot> [--bag <bag> --fps 10]`. It differs from the check view:
+
+- camera exposures are matched from their floor overlaps;
+- the chair is drawn from above where the cameras can't see (the planner's curobo layers, placed in
+  `base_link`);
+- small blind gaps are filled from the floor around them;
+- the edge is faded, where upright objects smear.
+
+With `--bag` it renders every frame, as a video.
+
 ## Export: the mounts for rammp-deployments
 
 `export/mounts.py <calibration.json> [--out cameras.yaml]` writes one transform per camera, from
