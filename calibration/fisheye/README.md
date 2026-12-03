@@ -94,8 +94,18 @@ collect/record_bag.sh ~/calib_bags [--target] [--duration 300]   # Ctrl+C to sto
 #   python3 collect/record_rig.py --bag <bag dir> --out <dataset> [--every 0.5 for --target]
 ```
 
-`record_bag.sh` records each camera's images and `camera_info`, `/tf_static` and `odom_topic` from
-`rig.yaml` as MCAP. It first listens for 5 s and won't record if:
+`record_bag.sh` records topic groups as MCAP:
+
+- `fisheye`: the rig's images and `camera_info`;
+- `arm`: joint states, TF and the URDF;
+- `wrist`: raw colour;
+- `scene`: JPEG colour;
+- `base`: odometry and IMU;
+- `depth`, with `--with depth`.
+
+All but `depth` are on by default, which covers the fisheyes against each other, against the arm base,
+and against the wrist and scene cameras. `--only fisheye base` records the fisheye drive alone, `--topic`
+adds any other topic, and `--target` marks a parked robot. It first listens for 5 s and won't record if:
 
 - a camera is below 25 fps (free-running cameras pair only within `sync_tol`);
 - the odometry is silent on a drive;

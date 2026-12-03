@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Checks for record_bag.sh: before recording, that the rig's topics are live and good enough to
-calibrate from; after, that the bag holds what it should.
+"""Topics and checks for record_bag.sh: what to record for a calibration, whether it is live and good
+enough before recording, and whether the bag holds it after.
 
-  python3 -s collect/bag_check.py live  [--target] [--seconds 5] [--duration 300] [--out <dir>]
-  python3 -s collect/bag_check.py topics          # the topics to record, one per line
-  python3 -s collect/bag_check.py bag <bag dir> [--target]   # message counts and rates in a recorded bag
+  python3 -s collect/bag_check.py topics [--groups ...] [--topic T ...]   # the topics, one per line
+  python3 -s collect/bag_check.py live   [--groups ...] [--topic T ...] [--target] [--duration 300] [--out <dir>]
+  python3 -s collect/bag_check.py bag <bag dir> [--groups ...] [--topic T ...] [--target]
 
-`live` exits 1 on a problem that makes the recording useless (a camera silent or below --min-fps, no
-odometry for a drive, too little disk) and only warns about what makes it worse (below full resolution).
-Topics, cameras and the odometry topic come from rig.yaml (--rig or $FISHEYE_RIG).
+Topic groups (record_bag.sh records fisheye arm wrist scene base by default):
+  fisheye  the rig's cameras: images + camera_info (rig.yaml; the six GMSL fisheyes)
+  arm      joint states, TF (the arm's links, every mount), the URDF, end effector and gripper state
+  wrist    the wrist camera: raw colour (H.264 is lossy and needs a decoder) + camera_info
+  scene    the scene camera: JPEG colour + camera_info
+  base     wheel odometry (rig.yaml odom_topic), IMU, wheel joint states
+  depth    the wrist and scene cameras' depth (compressedDepth) + camera_info; not by default
+Together that calibrates the fisheyes against the arm base, the wrist and scene cameras against the
+fisheyes or a target, and anything against odometry.
+
+`live` listens --seconds and exits 1 on a problem that makes the recording useless (a fisheye below
+--min-fps, a selected camera or the joint states silent, odometry silent for a drive, too little disk). It
+warns about what makes it worse (fisheyes below full resolution, a latched topic not received yet).
 """
 import argparse
 import os
@@ -20,108 +30,155 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from rig_config import load as load_rig  # noqa: E402
 
 FULL = (1920, 1200)  # the S191's full sensor: the lens is best fitted from full-size images
+DEFAULT_GROUPS = ["fisheye", "arm", "wrist", "scene", "base"]
+# Published once and latched (transient local): a recorder started later still gets them.
+LATCHED = {"/tf_static", "/arm/robot_description"}
 
 
-def topics(rig):
-    out = []
-    for c in rig.cameras:
-        out += [rig.image_topic(c), rig.info_topic(c)]
-    return out + ["/tf_static", rig.odom_topic]
+def group_topics(rig, group):
+    """[(topic, required)]: a required topic silent before recording fails the check."""
+    if group == "fisheye":
+        out = []
+        for c in rig.cameras:
+            out += [(rig.image_topic(c), True), (rig.info_topic(c), True)]
+        return out + [("/tf_static", False)]
+    if group == "arm":
+        return [("/joint_states", True), ("/tf", True), ("/tf_static", False), ("/arm/robot_description", False),
+                ("/ee_state", False), ("/gripper_state", False)]
+    if group == "wrist":
+        return [("/wrist_camera/color/image_raw", True), ("/wrist_camera/color/camera_info", True)]
+    if group == "scene":
+        return [("/scene_camera/color/image_raw/compressed", True), ("/scene_camera/color/camera_info", True)]
+    if group == "base":
+        return [(rig.odom_topic, True), ("/base/imu", False), ("/base/joint_states", False)]
+    if group == "depth":
+        return [("/scene_camera/depth/image_rect_raw/compressedDepth", True), ("/scene_camera/depth/camera_info", True),
+                ("/wrist_camera/depth/image_rect_raw/compressedDepth", True), ("/wrist_camera/depth/camera_info", True)]
+    raise SystemExit(f"unknown group {group}; groups: fisheye arm wrist scene base depth")
+
+
+def selection(rig, a):
+    """{topic: required} for the chosen groups and extra topics, in a stable order."""
+    sel = {}
+    for g in a.groups:
+        for t, req in group_topics(rig, g):
+            sel[t] = sel.get(t, False) or req
+    for t in a.topic or []:
+        sel.setdefault(t, False)
+    if a.target and rig.odom_topic in sel:
+        sel[rig.odom_topic] = False  # a parked robot: odometry is not needed
+    return sel
 
 
 def live(rig, a):
     import rclpy
-    from nav_msgs.msg import Odometry
-    from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import CameraInfo, CompressedImage
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+    from rosidl_runtime_py.utilities import get_message
 
+    sel = selection(rig, a)
     rclpy.init()
-    node = rclpy.create_node("fisheye_bag_check")
-    n = {c: 0 for c in rig.cameras}
-    size = {c: 0 for c in rig.cameras}
-    res = {}
-    odom = [0]
+    node = rclpy.create_node("calib_bag_check")
+    t0 = time.monotonic()
+    types = {}
+    while time.monotonic() - t0 < 2.0 and len(types) < len(sel):  # discovery
+        rclpy.spin_once(node, timeout_sec=0.1)
+        types = {t: ty[0] for t, ty in node.get_topic_names_and_types() if t in sel and ty}
+    count, size, res = {t: 0 for t in sel}, {t: 0 for t in sel}, {}
+    latched_qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
 
-    def on_image(c):
+    def cb(t):
         def f(m):
-            n[c] += 1
-            size[c] += len(m.data)
+            count[t] += 1
+            try:  # image payloads; other messages count only towards the rate
+                size[t] += len(m.data)
+            except (AttributeError, TypeError):
+                pass
+            if hasattr(m, "width") and hasattr(m, "height") and t.endswith("camera_info"):
+                res[t] = (m.width, m.height)
         return f
 
-    def on_info(c):
-        def f(m):
-            res[c] = (m.width, m.height)
-        return f
-
-    for c in rig.cameras:
-        node.create_subscription(CompressedImage, rig.image_topic(c), on_image(c), qos_profile_sensor_data)
-        node.create_subscription(CameraInfo, rig.info_topic(c), on_info(c), qos_profile_sensor_data)
-    node.create_subscription(Odometry, rig.odom_topic, lambda m: odom.__setitem__(0, odom[0] + 1), 10)
-
-    print(f"== listening {a.seconds:g} s to {len(rig.cameras)} cameras and {rig.odom_topic}")
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < 1.0:  # discovery; then count from zero
+    for t, ty in types.items():
+        node.create_subscription(get_message(ty), t, cb(t), latched_qos if t in LATCHED else qos_profile_sensor_data)
+    print(f"== listening {a.seconds:g} s to {len(sel)} topics ({' '.join(a.groups)}"
+          + (f" + {len(a.topic)} extra" if a.topic else "") + ")")
+    t1 = time.monotonic()
+    while time.monotonic() - t1 < 1.0:
         rclpy.spin_once(node, timeout_sec=0.1)
-    for c in rig.cameras:
-        n[c] = size[c] = 0
-    odom[0] = 0
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < a.seconds:
+    latched_seen = {t: count[t] for t in sel if t in LATCHED}
+    for t in sel:
+        count[t] = size[t] = 0
+    t1 = time.monotonic()
+    while time.monotonic() - t1 < a.seconds:
         rclpy.spin_once(node, timeout_sec=0.1)
-    dt = time.monotonic() - t0
+    dt = time.monotonic() - t1
     node.destroy_node()
     rclpy.shutdown()
 
     bad, warn, rate = [], [], 0.0
-    for c in rig.cameras:
-        fps = n[c] / dt
-        kb = size[c] / n[c] / 1e3 if n[c] else 0
-        rate += size[c] / dt
-        w, h = res.get(c, (0, 0))
-        print(f"   {c:22s} {fps:5.1f} fps  {kb:6.0f} KB/frame  {w}x{h}")
-        if fps < a.min_fps:
-            bad.append(f"{c}: {fps:.2f} fps, below {a.min_fps:g}. Free-running cameras need a high rate for "
-                       f"their frames to pair within sync_tol {rig.sync_tol:g} s; check the camera's log, and "
-                       "what else is loading the Jetson (top)")
+    fisheye_images = {rig.image_topic(c): c for c in rig.cameras} if "fisheye" in a.groups else {}
+    for t, req in sel.items():
+        hz = count[t] / dt
+        mb = size[t] / dt / 1e6
+        rate += size[t] / dt
+        extra = ""
+        if t.endswith("camera_info") and t in res:
+            extra = f"  {res[t][0]}x{res[t][1]}"
+        if t in LATCHED:
+            got = latched_seen.get(t, 0) + count[t]
+            print(f"   {t:52s} latched: {'received' if got else 'NOT received'}")
+            if not got and t in types:
+                warn.append(f"{t}: latched but nothing received yet")
+            elif t not in types:
+                warn.append(f"{t}: no publisher")
+            continue
+        print(f"   {t:52s} {hz:6.1f} Hz  {mb:6.2f} MB/s{extra}")
+        if t not in types:
+            (bad if req else warn).append(f"{t}: no publisher")
+        elif hz == 0:
+            (bad if req else warn).append(f"{t}: no messages in {a.seconds:g} s")
+        if t in fisheye_images and hz < a.min_fps:
+            bad.append(f"{t}: {hz:.2f} Hz, below {a.min_fps:g}. Free-running cameras need a high rate for their "
+                       f"frames to pair; check the camera's log, and what else loads the Jetson (or reboot it: "
+                       "the GMSL capture slows down over uptime)")
+    for c in rig.cameras if "fisheye" in a.groups else []:
+        w, h = res.get(rig.info_topic(c), (0, 0))
         if (w, h) != (0, 0) and (w, h) != FULL:
-            warn.append(f"{c}: {w}x{h}, not {FULL[0]}x{FULL[1]}. The lens fits best at full size: restart "
-                        "the cameras with jpeg_scale 1.0 (and jpeg_quality 90)")
-        if (w, h) == (0, 0) and n[c]:
-            warn.append(f"{c}: no camera_info received")
-    hz = odom[0] / dt
-    print(f"   {rig.odom_topic:22s} {hz:5.1f} Hz")
-    if hz == 0 and not a.target:
-        bad.append(f"{rig.odom_topic}: no messages. A drive needs odometry for scale and the base mounts: "
-                   "power the base (or use --target with the AprilGrid)")
+            warn.append(f"{c}: {w}x{h}, not {FULL[0]}x{FULL[1]}. Lenses fit best at full size: jpeg_scale 1.0, "
+                        "jpeg_quality 90")
+    if rig.odom_topic in sel and sel[rig.odom_topic] and count.get(rig.odom_topic, 0) == 0:
+        bad.append(f"{rig.odom_topic}: silent. A drive needs odometry: power the base, or --target for a parked robot")
     need = rate * a.duration * 1.1
     free = shutil.disk_usage(a.out).free
-    print(f"   images {rate / 1e6:.1f} MB/s: {need / 1e9:.1f} GB for {a.duration:g} s, {free / 1e9:.0f} GB free")
+    print(f"   total {rate / 1e6:.1f} MB/s: {need / 1e9:.1f} GB for {a.duration:g} s, {free / 1e9:.0f} GB free")
     if need > free:
         bad.append(f"{need / 1e9:.1f} GB needed for {a.duration:g} s, {free / 1e9:.0f} GB free in {a.out}")
-    for w in warn:
+    for w in dict.fromkeys(warn):
         print(f"WARN {w}")
-    for b in bad:
+    for b in dict.fromkeys(bad):
         print(f"FAIL {b}")
     return 1 if bad else 0
 
 
-def bag(rig, path, target=False):
+def bag(rig, a):
     from rosbag2_py import Info
 
-    info = Info().read_metadata(path, "")
+    sel = selection(rig, a)
+    info = Info().read_metadata(a.bag, "")
     secs = info.duration.nanoseconds / 1e9
     counts = {t.topic_metadata.name: t.message_count for t in info.topics_with_message_count}
-    print(f"== {path}: {secs:.0f} s, {info.message_count} messages, {info.bag_size / 1e9:.1f} GB")
+    print(f"== {a.bag}: {secs:.0f} s, {info.message_count} messages, {info.bag_size / 1e9:.1f} GB")
     bad = 0
-    for t in topics(rig):
+    for t, req in sel.items():
         k = counts.get(t, 0)
-        rate = f"{k / secs:5.1f}/s" if secs else ""
         flag = ""
-        if k == 0 and t != "/tf_static" and not (target and t == rig.odom_topic):
-            flag, bad = "  MISSING", 1
-        print(f"   {t:45s} {k:7d} {rate}{flag}")
+        if k == 0:
+            if req:
+                flag, bad = "  MISSING", 1
+            else:
+                flag = "  (none)"
+        print(f"   {t:52s} {k:7d} {(k / secs if secs else 0):6.1f}/s{flag}")
     if counts.get("/tf_static", 0) == 0:
-        print("   (no /tf_static: fine, the recorder takes rig.yaml's design_mounts)")
+        print("   (no /tf_static: the fisheye recorder falls back on rig.yaml's design_mounts)")
     return bad
 
 
@@ -130,18 +187,20 @@ def main():
     ap.add_argument("what", choices=["live", "topics", "bag"])
     ap.add_argument("bag", nargs="?")
     ap.add_argument("--rig", default=None)
-    ap.add_argument("--target", action="store_true", help="AprilGrid run: odometry not required")
+    ap.add_argument("--groups", nargs="+", default=DEFAULT_GROUPS)
+    ap.add_argument("--topic", nargs="+", default=[], help="extra topics to record (checked, not required)")
+    ap.add_argument("--target", action="store_true", help="robot parked (target or arm sweep): odometry not required")
     ap.add_argument("--seconds", type=float, default=5.0)
-    ap.add_argument("--min-fps", type=float, default=25.0)
+    ap.add_argument("--min-fps", type=float, default=25.0, help="fisheye images")
     ap.add_argument("--duration", type=float, default=300.0, help="planned recording length, for the disk check")
     ap.add_argument("--out", default=".")
     a = ap.parse_args()
     rig = load_rig(a.rig)
     if a.what == "topics":
-        print("\n".join(topics(rig)))
+        print("\n".join(selection(rig, a)))
         return 0
     if a.what == "bag":
-        return bag(rig, a.bag, a.target)
+        return bag(rig, a)
     return live(rig, a)
 
 

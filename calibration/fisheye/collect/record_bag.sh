@@ -1,51 +1,69 @@
 #!/usr/bin/env bash
-# Record everything the fisheye calibration needs into one ROS 2 bag, on the robot. Ctrl+C to stop.
+# Record what a calibration needs into one ROS 2 bag, on the robot. Ctrl+C to stop.
 #
-#   collect/record_bag.sh <out dir> [--target] [--duration 300] [--rig <file>]
+#   collect/record_bag.sh <out dir> [--target] [--duration S] [--only G ...] [--with G ...] [--topic T ...] [--rig F]
 #
-# Records each rig camera's compressed images and camera_info, /tf_static and the odometry topic (all
-# from rig.yaml) into <out dir>/<YYYY-MM-DD_HHMMSS>/, as MCAP (BAG_STORAGE=sqlite3 for rosbag2's
-# default). A bag keeps every frame, so the dataset can be cut again later with other keyframe settings
-# (record_rig.py, below).
+# Topic groups (collect/bag_check.py has the lists):
+#   fisheye  the six GMSL fisheyes: images + camera_info (rig.yaml)
+#   arm      /joint_states, /tf, /tf_static, the URDF (/arm/robot_description), end effector, gripper
+#   wrist    wrist camera raw colour + camera_info      scene   scene camera JPEG colour + camera_info
+#   base     wheel odometry, IMU, wheel joints           depth   wrist + scene depth (only with --with depth)
+# Default: fisheye arm wrist scene base, enough to calibrate the fisheyes against each other, against
+# the arm base (a target on the gripper, or the wrist camera at known poses), and the wrist and scene
+# cameras against them. --only fisheye base: the fisheye drive alone. --topic adds any other topic.
+# With full-size fisheyes that is ~78 MB/s: ~19 GB for 4 min.
 #
-# Before recording it checks, for 5 s, that every camera is at >= 25 fps, the odometry is flowing (not
-# for --target), and the disk holds --duration s of it; it stops on a failure and warns below full
-# resolution. After Ctrl+C (or --duration) it prints the bag's message counts.
+# Bag: <out dir>/<YYYY-MM-DD_HHMMSS>/, MCAP (BAG_STORAGE=sqlite3 for rosbag2's default). Before recording
+# it listens 5 s and stops on a failure:
+#   - a fisheye below 25 fps;
+#   - a selected camera or the joint states silent;
+#   - odometry silent on a drive (not with --target: parked robot);
+#   - too little disk for --duration.
+# It warns below full fisheye resolution. After Ctrl+C (or --duration) it prints each topic's count.
 #
 # Before running:
-#   - The cameras up at full size: jpeg_scale 1.0, jpeg_quality 90 (sheppy: a profile override or `p`
-#     in the TUI; docker/gmsl/run_cameras.sh -p jpeg_scale:=1.0 -p jpeg_quality:=90 outside it).
-#   - Nothing else heavy on the Jetson: at full load the cameras fell to ~9 fps (2026-12-03).
-#   - The base powered, for a drive: odometry gives the scale and the mounts in base_link.
+#   - Reboot the Jetson if it has been up for hours: the GMSL capture slows to ~12 fps over uptime.
+#   - Fisheyes at full size: jpeg_scale 1.0, jpeg_quality 90 (sheppy `p`, a profile override, or
+#     docker/gmsl/run_cameras.sh -p jpeg_scale:=1.0 -p jpeg_quality:=90).
 #
-# How to move:
-#   drive (default): 3-4 min, <= 0.5 m/s, loops and turns both ways, 2-3 spins in place, close to
-#     textured walls, furniture and signs; not open floor.
-#   --target (Kalibr, AprilGrid in assets/target/): the board stays still and the chair moves so that every
-#     camera, and every neighbouring pair together, sees it near and far and in the image corners.
+# Recordings:
+#   drive (fisheye rig + base mounts): 3-4 min, <= 0.5 m/s, slow turns (~0.2 rad/s) both ways, 2-3 spins,
+#     close to textured walls and furniture.
+#   arm sweep (--target; fisheyes against the arm base): chair parked; a target on the gripper (an
+#     AprilTag, flat), or the wrist camera looking at a board in front of the chair; the arm visits 20-30
+#     poses across the fisheyes' views, near and far, and holds each still ~2 s (the cameras are not
+#     synchronised with each other or the joint states).
+#   board (--target; Kalibr): the board stays still and the chair moves so every camera, and every
+#     neighbouring pair together, sees it near and far and in the image corners.
+#   One bag can hold an arm sweep then a drive: record without --target, with the base powered.
 #
-# Then, on the workstation, turn the bag into a dataset and calibrate (README.md):
+# Then, on the workstation (README.md):
 #   python3 collect/record_rig.py --bag <bag> --out <dataset> [--every 0.5 for --target]   # pip install rosbags
 #   calibrate/calibrate.sh <dataset>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="${1:?usage: record_bag.sh <out dir> [--target] [--duration S] [--rig <file>]}"
+out="${1:?usage: record_bag.sh <out dir> [--target] [--duration S] [--only G ...] [--with G ...] [--topic T ...] [--rig F]}"
 shift
-check=() duration=0
+check=() duration=0 groups=(fisheye arm wrist scene base) extra=()
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--target) check+=(--target) ;;
-	--duration) duration=$2; shift ;;
-	--rig) export FISHEYE_RIG=$2; shift ;;
+	--target) check+=(--target); shift ;;
+	--duration) duration=$2; shift 2 ;;
+	--rig) export FISHEYE_RIG=$2; shift 2 ;;
+	--only) groups=(); shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do groups+=("$1"); shift; done ;;
+	--with) shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do groups+=("$1"); shift; done ;;
+	--topic) shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do extra+=("$1"); shift; done ;;
 	*) echo "unknown option $1" >&2; exit 2 ;;
 	esac
-	shift
 done
+[ ${#groups[@]} -gt 0 ] || { echo "--only needs at least one group" >&2; exit 2; }
+check+=(--groups "${groups[@]}")
+[ ${#extra[@]} -eq 0 ] || check+=(--topic "${extra[@]}")
 set +u  # ROS setup scripts read unset variables
 source "${ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 set -u
 [ "${RMW_IMPLEMENTATION:-}" = rmw_cyclonedds_cpp ] && [ -n "${CYCLONEDDS_URI:-}" ] ||
-	echo "WARN RMW_IMPLEMENTATION / CYCLONEDDS_URI not set as on the robot's shell: the cameras may be invisible" >&2
+	echo "WARN RMW_IMPLEMENTATION / CYCLONEDDS_URI not set as on the robot's shell: topics may be invisible" >&2
 storage=${BAG_STORAGE:-mcap}
 [ "$storage" != mcap ] || ros2 pkg prefix rosbag2_storage_mcap >/dev/null 2>&1 ||
 	{ echo "no rosbag2_storage_mcap: sudo apt install ros-humble-rosbag2-storage-mcap" >&2; exit 1; }
@@ -53,10 +71,10 @@ storage=${BAG_STORAGE:-mcap}
 mkdir -p "$out"
 # python3 -s: skip ~/.local site-packages (numpy 2 / OpenCV builds there clash with ROS 2 Humble's)
 py() { python3 -s "$here/bag_check.py" "$@"; }
-py live --out "$out" --duration "$([ "$duration" = 0 ] && echo 300 || echo "$duration")" ${check[@]+"${check[@]}"} ||
+py live --out "$out" --duration "$([ "$duration" = 0 ] && echo 300 || echo "$duration")" "${check[@]}" ||
 	{ echo "== not recording: fix the FAIL lines above" >&2; exit 1; }
 
-mapfile -t topics < <(py topics)
+mapfile -t topics < <(py topics "${check[@]}")
 bag="$out/$(date +%F_%H%M%S)"
 # --duration: SIGINT after that long, as Ctrl+C would (Humble's `record -d` splits the bag, it doesn't stop).
 limit=()
@@ -67,5 +85,5 @@ echo "== recording ${#topics[@]} topics into $bag (Ctrl+C to stop)"
 trap ':' INT
 ${limit[@]+"${limit[@]}"} ros2 bag record -s "$storage" -o "$bag" "${topics[@]}" || true
 trap - INT
-py bag "$bag" ${check[@]+"${check[@]}"} || { echo "== $bag is missing topics (above)" >&2; exit 1; }
+py bag "$bag" "${check[@]}" || { echo "== $bag is missing topics (above)" >&2; exit 1; }
 echo "== done: $bag"
