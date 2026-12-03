@@ -26,6 +26,7 @@
 #         params:
 #           port: 5
 #           fps: 15
+#           jpeg_scale: 1.0
 #
 # The host must boot a device tree with that port (gmsl/README.md); `python3 gmsl/check.py` on the
 # host shows which ports are up.
@@ -41,11 +42,18 @@
     width: 1920
     height: 1200
     fps: 30
-    # image_raw/compressed: JPEG at the capture size, encoded on the Jetson's NVJPG.
-    jpeg_quality: 85
-    # image_raw: bgr8 scaled by this on the VIC; 0 = no raw topic. 0.5 = 960x600, ~1.7 MB a frame.
-    # camera_info is for image_raw's size when it is on, else for the JPEG's.
-    raw_scale: 0.5
+    # image_raw/compressed: JPEG encoded on the Jetson's NVJPG. Quality 75 is ~0.2 MB a frame at full size.
+    jpeg_quality: 75
+    # JPEG size as a fraction of the capture, scaled on the VIC first: 1.0 = 1920x1200, 0.667 = 1280x800
+    # (44% of the pixels: smaller frames, less CPU, less latency).
+    jpeg_scale: 1.0
+    # image_raw: bgr8 scaled by this on the VIC; 0 = no raw topic (the default). 0.5 = 960x600, 1.7 MB a
+    # frame: on snorlax it cost most of each node's CPU and arrived ~0.5 s late over DDS, so use it only
+    # when a consumer can't decode JPEG. camera_info is for image_raw's size when it is on, else the JPEG's.
+    raw_scale: 0.0
+    # Auto exposure's upper limit, microseconds (sensor default 33333). Lower = less delay and motion blur,
+    # more noise in dim light; 10000-15000 indoors. 0 = leave the sensor's setting.
+    max_exposure_us: 0
     # Kannala-Brandt intrinsics (ROS camera_calibration yaml, distortion_model equidistant, 4
     # coefficients), e.g. file:///config/robot/fisheye/<camera>.yaml. Empty = the S191 lens'
     # nominal values (f 727 px at 1920x1200, centred), not a calibration.

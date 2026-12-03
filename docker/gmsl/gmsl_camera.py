@@ -61,8 +61,16 @@ class GmslCamera(Node):
         self.port = p("port", -1)
         self.device = p("device", "")
         self.width, self.height, self.fps = p("width", 1920), p("height", 1200), p("fps", 30)
-        self.jpeg_quality = p("jpeg_quality", 85)
-        self.raw_scale = float(p("raw_scale", 0.5))
+        self.jpeg_quality = p("jpeg_quality", 75)
+        # JPEG size as a fraction of the capture, scaled on the VIC before the encoder: less to encode,
+        # copy and send. 1.0 = full size.
+        self.jpeg_scale = float(p("jpeg_scale", 1.0))
+        # Off by default: at 960x600 it took most of each node's CPU and arrived ~0.5 s late over DDS
+        # (snorlax, 2026-12-02); JPEG only, all six cameras held 15 fps at ~50 ms.
+        self.raw_scale = float(p("raw_scale", 0.0))
+        # Auto exposure's upper limit in microseconds (the sensor's default is 33333). Lower = less delay
+        # and motion blur, more noise in dim light. 0 = leave the sensor's setting.
+        self.max_exposure_us = int(p("max_exposure_us", 0))
         self.camera_info_url = p("camera_info_url", "")
         name = self.get_name()
         self.base_frame = p("base_frame", "") or name
@@ -76,6 +84,8 @@ class GmslCamera(Node):
         else:
             dev, subdev, what = resolve(self.port)
         self.get_logger().info(f"port {self.port}: {what} at {dev}, {self.width}x{self.height} @ {self.fps} fps")
+        if not 0 < self.jpeg_scale <= 1:
+            raise CameraNotFound(f"jpeg_scale {self.jpeg_scale}: must be in (0, 1]")
 
         # The VI node does not forward S_PARM: the frame rate is set on the sensor's subdev before streaming.
         if subdev:
@@ -83,13 +93,20 @@ class GmslCamera(Node):
                                capture_output=True, text=True)
             if r.returncode:
                 self.get_logger().warn(f"setting {self.fps} fps on {subdev}: {r.stderr.strip()}")
+            if self.max_exposure_us > 0:
+                for ctrl in ("ae_exposure_max", "ae_exposure_upper"):
+                    r = subprocess.run(["v4l2-ctl", "-d", subdev, "-c", f"{ctrl}={self.max_exposure_us}"],
+                                       capture_output=True, text=True)
+                    if r.returncode:
+                        self.get_logger().warn(f"setting {ctrl}={self.max_exposure_us} on {subdev}: {r.stderr.strip()}")
 
         intr = load_intrinsics(self.camera_info_url)
         if not self.camera_info_url:
             self.get_logger().warn("no camera_info_url: publishing the nominal S191 lens, not a calibration")
         self.raw_w, self.raw_h = (even(self.width * self.raw_scale), even(self.height * self.raw_scale)) \
             if self.raw_scale > 0 else (0, 0)
-        self.info_full = camera_info(intr, self.width, self.height, self.frame_id)
+        self.jpeg_w, self.jpeg_h = even(self.width * self.jpeg_scale), even(self.height * self.jpeg_scale)
+        self.info_full = camera_info(intr, self.jpeg_w, self.jpeg_h, self.frame_id)
         self.info_raw = camera_info(intr, self.raw_w, self.raw_h, self.frame_id) if self.raw_w else None
 
         qos = qos_profile_sensor_data
@@ -101,10 +118,12 @@ class GmslCamera(Node):
         Gst.init(None)
         src = (f"nvv4l2camerasrc device={dev} ! video/x-raw(memory:NVMM),format=UYVY,width={self.width},"
                f"height={self.height},framerate={self.fps}/1 ! tee name=t ")
-        jpeg = (f"t. ! queue max-size-buffers=1 leaky=downstream ! nvvidconv ! video/x-raw(memory:NVMM),format=I420 ! "
-                f"nvjpegenc quality={self.jpeg_quality} ! appsink name=jpeg emit-signals=true sync=false max-buffers=2 drop=true ")
+        # max-buffers=1 drop=true: a busy node publishes the newest frame, never one that waited in line
+        jpeg = (f"t. ! queue max-size-buffers=1 leaky=downstream ! nvvidconv ! video/x-raw(memory:NVMM),format=I420,"
+                f"width={self.jpeg_w},height={self.jpeg_h} ! nvjpegenc quality={self.jpeg_quality} ! "
+                f"appsink name=jpeg emit-signals=true sync=false max-buffers=1 drop=true ")
         raw = (f"t. ! queue max-size-buffers=1 leaky=downstream ! nvvidconv ! video/x-raw,format=BGRx,"
-               f"width={self.raw_w},height={self.raw_h} ! appsink name=raw emit-signals=true sync=false max-buffers=2 drop=true "
+               f"width={self.raw_w},height={self.raw_h} ! appsink name=raw emit-signals=true sync=false max-buffers=1 drop=true "
                if self.raw_w else "")
         try:
             self.pipeline = Gst.parse_launch(src + jpeg + raw)
