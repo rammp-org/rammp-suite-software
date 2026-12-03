@@ -10,16 +10,25 @@ links, so the cameras can be brought up one at a time.
 
 A port is one GMSL link: `port = 4 × deserializer + link`.
 
-| Port | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
-|---|---|---|---|---|---|---|---|---|
-| Deserializer | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 1 |
-| Link | A | B | C | D | A | B | C | D |
-| Connector on the board | ? | ? | ? | ? | ? | ? | ? | ? |
+| Port | Deserializer, link | Camera |
+|---|---|---|
+| 0 | 0, A | — |
+| 1 | 0, B | `fisheye_rear_right` |
+| 2 | 0, C | `fisheye_front_right` |
+| 3 | 0, D | `fisheye_side_right` |
+| 4 | 1, A | `fisheye_rear_left` |
+| 5 | 1, B | `fisheye_front_left` |
+| 6 | 1, C | `fisheye_side_left` |
+| 7 | 1, D | — |
 
-- **Deserializer 0** is on I2C bus 3 (`i2c@3190000`) and feeds CSI port C.
-- **Deserializer 1** is on I2C bus 7 (`i2c@c250000`) and feeds CSI port G.
-- **Port 5** is the camera that already works on the older `gmsl` boot entry (the gm2 tree).
-- **Connector labels** go in the table's last row once each one is confirmed with `check.py --links`.
+**Naming:** `fisheye_<front|side|rear>_<left|right>`, with left and right as seen sitting in the chair
+facing forward. The name is the ROS node name, so it sets the topics (`/fisheye_front_left/image_raw/compressed`)
+and the frames (`fisheye_front_left`, `fisheye_front_left_optical_frame`). Identified on snorlax on
+2026-12-02, by covering one lens at a time. `docker/gmsl/run_cameras.sh` holds the same map.
+
+- **Deserializer 0** is on I2C bus 3 (`i2c@3190000`) and feeds CSI port C. **Deserializer 1** is on I2C
+  bus 7 (`i2c@c250000`) and feeds CSI port G.
+- `/dev/videoN` numbers follow probe order, not ports; `check.py` prints the mapping.
 
 `overlay.py` has the wiring and the I2C addresses, and where each value comes from.
 
