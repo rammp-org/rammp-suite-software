@@ -85,6 +85,24 @@ Options:
 
 The recorder warns while a camera has sent no images.
 
+**On the robot, record a bag instead** and make the dataset on the workstation, which keeps every
+frame for later:
+
+```bash
+collect/record_bag.sh ~/calib_bags [--target] [--duration 300]   # Ctrl+C to stop
+# workstation: collect/collect.sh <dataset> [--target], and in another shell ros2 bag play <bag>
+```
+
+`record_bag.sh` records each camera's images and `camera_info`, `/tf_static` and `odom_topic` from
+`rig.yaml` as MCAP. It first listens for 5 s and won't record if:
+
+- a camera is below 25 fps (free-running cameras pair only within `sync_tol`);
+- the odometry is silent on a drive;
+- the disk can't hold `--duration`.
+
+It warns below 1920 × 1200: start the cameras with `jpeg_scale 1.0` and `jpeg_quality 90` for
+calibration. After Ctrl+C it prints each topic's count from the bag (`collect/bag_check.py`).
+
 **From a bag.** The recorder reads live topics, so play the bag into it:
 `collect/collect.sh ~/calib/lab_01 &`, then `ros2 bag play <bag>`, then Ctrl+C the recorder once the
 bag has played. Record the bag at full resolution (`jpeg_scale:=1.0`; 15 fps is plenty) with:
