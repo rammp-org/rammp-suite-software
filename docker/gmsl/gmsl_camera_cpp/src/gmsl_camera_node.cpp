@@ -1,12 +1,13 @@
 // One TechNexion VLS-GM2 (TEVS) GMSL camera -> ROS 2, captured and encoded on the Jetson's hardware.
 //
-// The C++ port of ../gmsl_camera.py, with the same parameters, topics and behaviour; the frames never
-// pass through Python, which on snorlax cost ~60% of a core per camera at 30 fps.
+// In C++ so the frames never pass through an interpreter: a Python version of this node took ~60% of a
+// core per camera at 30 fps on snorlax, this one ~4%. The lookup and lens code is include/.../lookup.hpp.
 //
 // The camera is picked by GMSL `port` (0-7 = 4 * deserializer + link, gmsl/README.md), not /dev/videoN:
-// video numbers follow probe order. If the port has no camera, its device-tree node would panic the
-// kernel on stream-on (fewer than 4 modes), no frame arrives within `ready_timeout` s, or frames stop for
-// `stall_timeout` s, the node exits 1 so sheppy shows this camera as crashed and the others keep running.
+// video numbers follow probe order. The node exits 1, so sheppy shows this camera as crashed and the others
+// keep running, if the port has no camera, its device-tree node would panic the kernel on stream-on (fewer
+// than 4 modes), the intrinsics don't fit the capture's aspect ratio, no frame arrives within
+// `ready_timeout` s, or frames stop for `stall_timeout` s.
 //
 // Publishes, under the node's name (rename with -r __node:=fisheye_front_left):
 //   ~/image_raw/compressed  sensor_msgs/CompressedImage, JPEG (NVJPG), the capture scaled by jpeg_scale
@@ -26,18 +27,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
-#include <map>
 #include <memory>
-#include <regex>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <yaml-cpp/yaml.h>
+#include "gmsl_camera_cpp/lookup.hpp"
 
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -46,135 +42,11 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <tf2_ros/static_transform_broadcaster.h>
 
-namespace fs = std::filesystem;
 extern char **environ;
 
 namespace {
 
-// The carrier's two MAX96712 deserializers: their I2C controllers (gmsl/overlay.py's DES table).
-const char *const DES_BUS[2] = {"3190000.i2c", "c250000.i2c"};
-const char *const DT = "/proc/device-tree";
-// The TEVS driver's AR0234 formats. camera_common.c picks the DT mode by the format's index in that
-// list, so a node with fewer modes makes stream-on read past them and panic the kernel (gmsl/README.md).
-constexpr int TEVS_FORMATS = 4;
-
-struct CameraNotFound : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-std::string read_file(const fs::path &p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) throw std::runtime_error("cannot read " + p.string());
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
-}
-
-std::string trim(std::string s) {
-  while (!s.empty() && (s.back() == '\n' || s.back() == '\0' || s.back() == ' ')) s.pop_back();
-  return s;
-}
-
-std::vector<fs::path> sorted_entries(const fs::path &dir) {
-  std::vector<fs::path> out;
-  std::error_code ec;
-  for (const auto &e : fs::directory_iterator(dir, ec)) out.push_back(e.path());
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-// Linux bus number of an SoC I2C controller ("c250000.i2c" -> 7), or -1.
-int i2c_bus(const std::string &controller) {
-  for (const auto &d : sorted_entries("/sys/bus/i2c/devices")) {
-    const std::string n = d.filename().string();
-    if (n.rfind("i2c-", 0) != 0) continue;
-    try {
-      if (trim(read_file(d / "name")) == controller) return std::stoi(n.substr(4));
-    } catch (...) {
-    }
-  }
-  return -1;
-}
-
-// The TEVS device-tree node serving this port, or "".
-fs::path tevs_node(int port) {
-  const std::string ctrl = DES_BUS[port / 4];
-  const fs::path dir = fs::path(DT) / "bus@0" / ("i2c@" + ctrl.substr(0, ctrl.find('.')));
-  for (const auto &node : sorted_entries(dir)) {
-    if (node.filename().string().rfind("tevs@", 0) != 0) continue;
-    try {
-      const std::string v = read_file(node / "technexion,gmsl-des-channel");
-      if (v.size() == 4) {
-        const uint32_t ch = (uint8_t(v[0]) << 24) | (uint8_t(v[1]) << 16) | (uint8_t(v[2]) << 8) | uint8_t(v[3]);
-        if (int(ch) == port % 4) return node;
-      }
-    } catch (...) {
-    }
-  }
-  return {};
-}
-
-int mode_count(const fs::path &node) {
-  int n = 0;
-  for (const auto &e : sorted_entries(node))
-    if (std::regex_match(e.filename().string(), std::regex("mode[0-9]+"))) ++n;
-  return n;
-}
-
-struct Entity {
-  std::string video, subdev;
-};
-
-// {"tevs 7-004a": {/dev/video0, /dev/v4l-subdev1}} for every TEVS camera up.
-std::map<std::string, Entity> tevs_entities() {
-  std::map<std::string, Entity> out;
-  const std::regex re("(tevs [0-9]+-[0-9a-f]{4})");
-  for (const auto &d : sorted_entries("/sys/class/video4linux")) {
-    std::string name;
-    try {
-      name = trim(read_file(d / "name"));
-    } catch (...) {
-      continue;
-    }
-    std::smatch m;
-    if (!std::regex_search(name, m, re)) continue;
-    const std::string base = d.filename().string();
-    (base.rfind("video", 0) == 0 ? out[m[1]].video : out[m[1]].subdev) = "/dev/" + base;
-  }
-  return out;
-}
-
-struct Resolved {
-  std::string video, subdev, name;
-};
-
-Resolved resolve(int port) {
-  if (port < 0 || port > 7)
-    throw CameraNotFound("port " + std::to_string(port) +
-                         ": set the `port` parameter to the camera's GMSL port, 0-7 (4 * deserializer + link)");
-  const auto entities = tevs_entities();
-  std::string up;
-  for (const auto &[k, v] : entities) up += (up.empty() ? "" : ", ") + k + " -> " + (v.video.empty() ? "?" : v.video);
-  if (up.empty()) up = "none";
-  const fs::path node = tevs_node(port);
-  if (node.empty())
-    throw CameraNotFound("port " + std::to_string(port) + ": the booted device tree has no camera on it (boot a "
-                         "gmsl/build.sh tree that includes port " + std::to_string(port) + "). TEVS cameras up: " + up);
-  const int modes = mode_count(node);
-  if (modes < TEVS_FORMATS)
-    throw CameraNotFound("port " + std::to_string(port) + ": refusing to stream: its device-tree node has " +
-                         std::to_string(modes) + " sensor mode(s), the driver " + std::to_string(TEVS_FORMATS) +
-                         " formats, and stream-on would read past them and panic the kernel "
-                         "(nvcsi_deskew_setup). Boot a gmsl/build.sh device tree.");
-  const int bus = i2c_bus(DES_BUS[port / 4]);
-  char name[32];
-  snprintf(name, sizeof name, "tevs %d-%04x", bus, unsigned(std::stoul(node.filename().string().substr(5), nullptr, 16)));
-  const auto it = entities.find(name);
-  if (it == entities.end() || it->second.video.empty())
-    throw CameraNotFound("port " + std::to_string(port) + " (" + name + "): not probed: no camera on the link, or it "
-                         "failed to start (gmsl/check.py on the host shows where). TEVS cameras up: " + up);
-  return {it->second.video, it->second.subdev, name};
-}
+using gmsl::CameraNotFound;
 
 // Runs a program (no shell) and returns its exit status; its output goes to the container log.
 int run(const std::vector<std::string> &args) {
@@ -188,33 +60,8 @@ int run(const std::vector<std::string> &args) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-struct Intrinsics {
-  int width = 1920, height = 1200;
-  double fx = 727.0, fy = 727.0, cx = 960.0, cy = 600.0;  // TechNexion S191, nominal (datasheet FOV fit)
-  std::vector<double> k{0.031329, -0.027551, 0.0027694, 0.0};
-};
-
-Intrinsics load_intrinsics(const std::string &url) {
-  Intrinsics in;
-  if (url.empty()) return in;
-  const std::string path = url.rfind("file://", 0) == 0 ? url.substr(7) : url;
-  const YAML::Node c = YAML::LoadFile(path);
-  const std::string model = c["distortion_model"] ? c["distortion_model"].as<std::string>() : "equidistant";
-  if (model != "equidistant" && model != "fisheye" && model != "kannala_brandt")
-    throw std::runtime_error(path + ": distortion_model " + model + "; this camera needs equidistant (Kannala-Brandt)");
-  const auto K = c["camera_matrix"]["data"].as<std::vector<double>>();
-  in.width = c["image_width"].as<int>();
-  in.height = c["image_height"].as<int>();
-  in.fx = K.at(0), in.fy = K.at(4), in.cx = K.at(2), in.cy = K.at(5);
-  in.k = c["distortion_coefficients"]["data"].as<std::vector<double>>();
-  in.k.resize(4, 0.0);
-  return in;
-}
-
-sensor_msgs::msg::CameraInfo camera_info(const Intrinsics &in, int w, int h, const std::string &frame) {
-  const double sx = double(w) / in.width, sy = double(h) / in.height;
-  // the principal point, in pixel-centre coordinates, scales about the image edge (-0.5)
-  const double fx = in.fx * sx, fy = in.fy * sy, cx = (in.cx + 0.5) * sx - 0.5, cy = (in.cy + 0.5) * sy - 0.5;
+sensor_msgs::msg::CameraInfo camera_info(const gmsl::Intrinsics &in, int w, int h, const std::string &frame) {
+  const auto [fx, fy, cx, cy] = gmsl::scaled(in, w, h);
   sensor_msgs::msg::CameraInfo m;
   m.header.frame_id = frame;
   m.width = w, m.height = h;
@@ -248,11 +95,14 @@ class GmslCamera : public rclcpp::Node {
     ready_timeout_ = num_param("ready_timeout", 20.0);
     stall_timeout_ = num_param("stall_timeout", 5.0);
 
-    Resolved r;
-    if (!device.empty())
+    gmsl::Resolved r;
+    if (!device.empty()) {
+      // Which DT node is behind a bare device path isn't known, so every camera's must be safe.
+      gmsl::check_all_modes(device);
       r = {device, "", device};
-    else
-      r = resolve(port_);
+    } else {
+      r = gmsl::resolve(port_);
+    }
     RCLCPP_INFO(get_logger(), "port %d: %s at %s, %dx%d @ %d fps", port_, r.name.c_str(), r.video.c_str(), width_,
                 height_, fps_);
     if (!(jpeg_scale > 0 && jpeg_scale <= 1)) throw CameraNotFound("jpeg_scale must be in (0, 1]");
@@ -267,7 +117,7 @@ class GmslCamera : public rclcpp::Node {
             RCLCPP_WARN(get_logger(), "setting %s=%d on %s failed", ctrl, max_exposure_us, r.subdev.c_str());
     }
 
-    const Intrinsics intr = load_intrinsics(info_url);
+    const gmsl::Intrinsics intr = gmsl::load_intrinsics(info_url);
     if (info_url.empty())
       RCLCPP_WARN(get_logger(), "no camera_info_url: publishing the nominal S191 lens, not a calibration");
     jpeg_w_ = even(width_ * jpeg_scale), jpeg_h_ = even(height_ * jpeg_scale);

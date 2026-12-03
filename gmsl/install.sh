@@ -24,7 +24,7 @@ dtb=$(readlink -f "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 modules=$here/build/modules
 conf=/boot/extlinux/extlinux.conf
-label=$(basename "$dtb" .dtb | grep -o 'tevs-p[0-7]*$') || { echo "$dtb is not a gmsl/build.sh DTB (…-tevs-pNN.dtb)" >&2; exit 1; }
+label=$(basename "$dtb" .dtb | grep -o 'tevs-p[0-7]*\(-l[0-9]*\)\?$') || { echo "$dtb is not a gmsl/build.sh DTB (…-tevs-pNN.dtb or …-tevs-pNN-lNNN.dtb)" >&2; exit 1; }
 mods="max_serdes_all_tn max96712_tn max96717_tn tevs"
 krel=$(uname -r)
 

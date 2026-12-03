@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Start (or stop) the six GMSL fisheye containers on the robot, one per camera, outside sheppy, for testing.
+# TEST ONLY: start (or stop) the six GMSL fisheye containers on the robot, one per camera, outside
+# sheppy, to try an image before it is in a deployment. Deployments run the cameras from their
+# sheppy-manifest.yaml (the entry in gmsl.yaml), never from this script.
 #
-#   docker/gmsl/run_cameras.sh                          # all six, the image's defaults
-#   docker/gmsl/run_cameras.sh -p fps:=30 -p jpeg_scale:=0.667 -p max_exposure_us:=12000
+#   ROBOT=<rammp-deployments>/<deployment>/config/robots/current docker/gmsl/run_cameras.sh
+#   ROBOT=... docker/gmsl/run_cameras.sh -p fps:=30 -p jpeg_scale:=0.667 -p max_exposure_us:=12000
 #   docker/gmsl/run_cameras.sh stop
 #
 # Extra arguments are passed to every node. Topics: /fisheye_<pos>_<side>/image_raw/compressed, camera_info.
+#
+# The one place outside a manifest that sets CYCLONEDDS_URI (REVIEW_RULES.md D1): it copies the
+# manifest's docker-node setting, the image's config plus the robot's interface file, so the test
+# containers join the same DDS graph as the deployment.
 set -euo pipefail
 
 # Names: fisheye_<front|side|rear>_<left|right>; left/right as seen sitting in the chair, facing forward.
@@ -19,11 +25,13 @@ declare -A CAMERA=(
 	[6]=fisheye_side_left
 )
 IMAGE=${IMAGE:-ghcr.io/rammp-org/rammp-suite-software/gmsl:dev}
-ROBOT=${ROBOT:-/home/snorlax/rammp-deployments/december_2026/config/robots/current}
 RENDER_GID=${RENDER_GID:-$(getent group render | cut -d: -f3)}   # NVIDIA's EGL opens /dev/dri/renderD128
 
 stop() { docker rm -f "${CAMERA[@]}" >/dev/null 2>&1 || true; }
 if [ "${1:-}" = stop ]; then stop; echo "stopped"; exit 0; fi
+
+ROBOT=${ROBOT:?set ROBOT to <rammp-deployments>/<deployment>/config/robots/current}
+[ -f "$ROBOT/cyclonedds.xml" ] || { echo "no $ROBOT/cyclonedds.xml" >&2; exit 1; }
 
 stop
 for port in $(printf '%s\n' "${!CAMERA[@]}" | sort -n); do
