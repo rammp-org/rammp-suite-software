@@ -165,7 +165,8 @@ def test_design_mounts_are_the_rig(layout):
 
 
 def test_design_mounts_match_sim_optical_quats():
-    """The rpy -> link -> optical chain reproduces the sim report's own base_link <- optical quaternions."""
+    """The rpy -> link -> optical chain reproduces the sim report's own base_link <- optical quaternions,
+    plus the chair's roll about the optical axis (z of the optical frame)."""
     path = os.path.join(SIM_DOC, "mebot_camera_mounts_rail_tail_balanced.yaml")
     if not os.path.exists(path):
         pytest.skip("ramms-sim not checked out")
@@ -174,7 +175,8 @@ def test_design_mounts_match_sim_optical_quats():
     rig.design_mounts = os.path.join(ROOT, "design", "rail_tail_balanced.yaml")
     T = rig_config.design_base_from_optical(rig)
     for sim, cam in report["design"].items():
-        want = quat_to_mat(cam["quat_base_from_optical_xyzw"])
+        c, s = math.cos(math.radians(design_mounts.CHAIR_ROLL_DEG)), math.sin(math.radians(design_mounts.CHAIR_ROLL_DEG))
+        want = quat_to_mat(cam["quat_base_from_optical_xyzw"]) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
         assert np.allclose(T[design_mounts.NAMES[sim]][:3, :3], want, atol=1e-6), sim
         assert np.allclose(T[design_mounts.NAMES[sim]][:3, 3], cam["xyz_m"])
 
@@ -184,7 +186,7 @@ def test_design_files_are_regenerated(layout):
     path = os.path.join(SIM_DOC, f"mebot_camera_mounts_{layout}.yaml")
     if not os.path.exists(path):
         pytest.skip("ramms-sim not checked out")
-    text = design_mounts.render(yaml.safe_load(open(path)), layout, os.path.basename(path))
+    text = design_mounts.render(yaml.safe_load(open(path)), layout, os.path.basename(path), design_mounts.CHAIR_ROLL_DEG)
     assert text == open(os.path.join(ROOT, "design", f"{layout}.yaml")).read()
 
 
@@ -193,6 +195,8 @@ def test_design_front_cameras_look_forward_and_down():
     T = rig_config.design_base_from_optical(rig)
     z = T["fisheye_front_left"][:3, 2]  # optical axis in base_link
     assert z[0] > 0.98 and abs(math.degrees(math.asin(-z[2])) - 10) < 1e-6
+    # mounted upside down: the image's down axis (optical y) points up
+    assert T["fisheye_front_left"][2, 1] > 0.98
 
 
 def test_no_design_mounts(tmp_path):

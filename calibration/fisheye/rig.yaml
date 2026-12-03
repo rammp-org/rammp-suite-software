@@ -18,7 +18,8 @@ optical_frame: "{name}_optical_frame"  # frame of the images (z forward, x right
 export_frame: "{name}"
 export_axes: link                # child frame axes: optical (z fwd, x right, y down) or link (x fwd, y left, z up)
 # Design mounts (base_frame -> export_frame), for cameras /tf_static has no mount for: the robot's
-# cameras.yaml has no fisheyes yet. Two candidate layouts that differ only in the side cameras:
+# cameras.yaml has no fisheyes yet. Both include the chair's 180° roll (cameras mounted upside down).
+# Two candidate layouts that differ only in the side cameras:
 #   design/rail_tail_balanced.yaml  sides yaw ±105°, 40° down
 #   design/rail_tail_beside.yaml    sides yaw ±90°, 30° down
 # Set the one on the chair. Lens heights are the sim's (46.5 cm above the floor): measure the reference

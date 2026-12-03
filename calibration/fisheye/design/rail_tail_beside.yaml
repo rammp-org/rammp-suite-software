@@ -1,5 +1,6 @@
 # Design fisheye mounts, layout rail_tail_beside: the RAMMS sim's poses, not measured on the chair.
 # From mebot_camera_mounts_rail_tail_beside.yaml (ramms-sim Scripts/calib/mount_report.py) by export/design_mounts.py.
+# --roll-deg 180: every camera rolled 180° about its optical axis (upside down on the chair).
 # base_link -> <camera> with link axes (x along the optical axis, y left, z up); the gmsl camera
 # node publishes <camera> -> <camera>_optical_frame. Sim base_link: floor at z = -0.055 m.
 # Lens centre (entrance pupil); yaw from straight ahead (+ left), down = tilt below horizontal:
@@ -16,29 +17,29 @@ mounts:
       parent: base_link
       child: fisheye_front_left
       xyz: [0.0320, 0.2650, 0.4100]
-      quat_xyzw: [0.000000000, 0.087155743, 0.000000000, 0.996194698]
+      quat_xyzw: [0.996194698, 0.000000000, -0.087155743, 0.000000000]
     fisheye_front_right:
       parent: base_link
       child: fisheye_front_right
       xyz: [0.0320, -0.2650, 0.4100]
-      quat_xyzw: [0.000000000, 0.087155743, 0.000000000, 0.996194698]
+      quat_xyzw: [0.996194698, 0.000000000, -0.087155743, 0.000000000]
     fisheye_side_left:
       parent: base_link
       child: fisheye_side_left
       xyz: [-0.3500, 0.3100, 0.4100]
-      quat_xyzw: [-0.183012702, 0.183012702, 0.683012702, 0.683012702]
+      quat_xyzw: [0.683012702, 0.683012702, -0.183012702, 0.183012702]
     fisheye_side_right:
       parent: base_link
       child: fisheye_side_right
       xyz: [-0.3500, -0.3100, 0.4100]
-      quat_xyzw: [0.183012702, 0.183012702, -0.683012702, 0.683012702]
+      quat_xyzw: [-0.683012702, 0.683012702, 0.183012702, 0.183012702]
     fisheye_rear_left:
       parent: base_link
       child: fisheye_rear_left
       xyz: [-0.3930, 0.2650, 0.4100]
-      quat_xyzw: [0.080521407, -0.033353059, 0.920363892, 0.381227206]
+      quat_xyzw: [-0.381227206, -0.920363892, -0.033353059, 0.080521407]
     fisheye_rear_right:
       parent: base_link
       child: fisheye_rear_right
       xyz: [-0.3930, -0.2650, 0.4100]
-      quat_xyzw: [-0.080521407, -0.033353059, -0.920363892, 0.381227206]
+      quat_xyzw: [0.381227206, -0.920363892, 0.033353059, 0.080521407]
