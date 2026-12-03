@@ -18,15 +18,15 @@ A port is one GMSL link: `port = 4 × deserializer + link`.
 | Link | A | B | C | D | A | B | C | D |
 | On snorlax | — | camera | camera | camera | camera | camera | camera | — |
 | `/dev/video` | | 0 | 1 | 2 | 3 | 4 | 5 | |
-| Camera name | | ? | ? | ? | ? | ? | ? | |
+| Camera | | `fisheye_rear_right` | `fisheye_front_right` | `fisheye_side_right` | `fisheye_rear_left` | `fisheye_front_left` | `fisheye_side_left` | |
 
 - **Deserializer 0** is on I2C bus 3 (`i2c@3190000`) and feeds CSI port C (`serial_c`, VI stream 2).
 - **Deserializer 1** is on I2C bus 7 (`i2c@c250000`) and feeds CSI port G (`serial_g`, VI stream 5).
 - **`/dev/videoN` numbers follow probe order,** not ports. They match the table only while the same
   six cameras are plugged in. `check.py` prints the mapping.
 - **Each camera is a virtual channel** on its deserializer's 4-lane CSI output: VC = link.
-- **Camera names** (`fisheye_front_left` and so on) go in the table's last row once each is identified:
-  cover one lens, grab all six, and the dark one is that camera.
+- **Camera names:** `fisheye_<front|side|rear>_<left|right>`, left and right as seen sitting in the chair
+  facing forward; the node name sets the topics and frames. Identified on 2026-12-02 by covering one lens at a time.
 
 ## Files
 
