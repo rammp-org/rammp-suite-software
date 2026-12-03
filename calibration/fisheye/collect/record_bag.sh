@@ -25,7 +25,7 @@
 #     camera, and every neighbouring pair together, sees it near and far and in the image corners.
 #
 # Then, on the workstation, turn the bag into a dataset and calibrate (README.md):
-#   collect/collect.sh <dataset> [--target]   &   ros2 bag play <bag>    # Ctrl+C collect.sh when done
+#   python3 collect/record_rig.py --bag <bag> --out <dataset> [--every 0.5 for --target]   # pip install rosbags
 #   calibrate/calibrate.sh <dataset>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

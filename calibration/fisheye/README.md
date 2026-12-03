@@ -90,7 +90,8 @@ frame for later:
 
 ```bash
 collect/record_bag.sh ~/calib_bags [--target] [--duration 300]   # Ctrl+C to stop
-# workstation: collect/collect.sh <dataset> [--target], and in another shell ros2 bag play <bag>
+# workstation (pip install rosbags; no ROS needed):
+#   python3 collect/record_rig.py --bag <bag dir> --out <dataset> [--every 0.5 for --target]
 ```
 
 `record_bag.sh` records each camera's images and `camera_info`, `/tf_static` and `odom_topic` from

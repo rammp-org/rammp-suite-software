@@ -16,7 +16,8 @@ Output (COLMAP rig layout: identical file names across a frame's cameras):
 
 The mounts come from /tf_static. A camera /tf_static has no mount for (the chair's fisheyes, until the
 robot's cameras.yaml has them) takes rig.yaml's design_mounts instead; the recorder logs which.
-Recording from a bag: run this, then `ros2 bag play <bag>`, and Ctrl+C once the bag has played.
+From a recorded bag (collect/record_bag.sh): --bag <bag dir>. That reads the bag directly with the rosbags
+package (`pip install rosbags`; MCAP or sqlite3, no ROS needed), so it runs on any workstation.
 
 Run with ROS 2's Python (python3 -s skips the clashing user site-packages):
   bash -c 'source /opt/ros/humble/setup.bash; python3 -s collect/record_rig.py --out <dir>'
@@ -34,13 +35,6 @@ import time
 import sys
 
 import numpy as np
-import rclpy
-from nav_msgs.msg import Odometry
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CameraInfo, CompressedImage
-from tf2_msgs.msg import TFMessage
-
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calibrate"))
 from rig_config import design_base_from_optical, load as load_rig  # noqa: E402
 
@@ -64,10 +58,14 @@ def stamp_ns(s):
     return s.sec * 1_000_000_000 + s.nanosec
 
 
-class Recorder(Node):
-    def __init__(self, args):
-        super().__init__("calib_recorder")
+class Recorder:
+    """The dataset writer, without ROS: frames are grouped by stamp and kept by the motion (or --every)
+    rule as messages arrive, from live topics (run_live) or a bag (run_bag). `now` is the arrival
+    clock, wall time live and bag time from a bag; a frame is written once `settle` s have passed on it."""
+
+    def __init__(self, args, log):
         self.a = args
+        self.log = log
         self.rig = args.rig_obj
         self.cams = {}  # name -> {"info": CameraInfo}
         self.subs = []
@@ -85,27 +83,15 @@ class Recorder(Node):
         self.csv = csv.writer(self.csv_f)
         if self.csv_f.tell() == 0:
             self.csv.writerow(["stamp_ns", "cameras", "x", "y", "z", "qx", "qy", "qz", "qw"])
-        qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.create_subscription(Odometry, args.odom, self.on_odom, QoSProfile(depth=200))
-        self.create_subscription(TFMessage, "/tf_static", self.on_tf,
-                                 QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.img_qos = qos
         for name in args.cameras or self.rig.cameras:
             self.add_camera(name)
-        self.create_timer(0.2, self.flush)
-        self.create_timer(5.0, self.status)
-        self.t0 = time.time()
 
     # ------------------------------------------------------------------ inputs
     def add_camera(self, name):
         self.cams[name] = {"info": None, "images": 0}
         self.kept[name] = 0
         os.makedirs(os.path.join(self.a.out, "images", name), exist_ok=True)
-        self.subs.append(self.create_subscription(CompressedImage, self.rig.image_topic(name),
-                                                  lambda msg, n=name: self.on_image(n, msg), self.img_qos))
-        self.subs.append(self.create_subscription(CameraInfo, self.rig.info_topic(name),
-                                                  lambda msg, n=name: self.on_info(n, msg), self.img_qos))
-        self.get_logger().info(f"recording {name} from {self.rig.image_topic(name)}")
+        self.log.info(f"recording {name} from {self.rig.image_topic(name)}")
 
     def on_info(self, name, msg):
         self.cams[name]["info"] = msg
@@ -121,14 +107,14 @@ class Recorder(Node):
             if len(self.odom) > 5000:
                 del self.odom[:1000]
 
-    def on_image(self, name, msg):
+    def on_image(self, name, msg, now):
         t = stamp_ns(msg.header.stamp)
         tol = int(self.a.sync_tol * 1e9)
         with self.lock:
             self.cams[name]["images"] += 1
             key = next((b for b in self.pending if abs(b - t) <= tol), t)
             self.pending.setdefault(key, {})[name] = bytes(msg.data)
-            self.bucket_seen.setdefault(key, time.time())
+            self.bucket_seen.setdefault(key, now)
 
     # ------------------------------------------------------------------ frames
     def pose_at(self, t):
@@ -157,10 +143,10 @@ class Recorder(Node):
         ang = math.degrees(2 * math.acos(min(1.0, dq)))
         return d, ang
 
-    def flush(self):
-        now = time.time()
+    def flush(self, now, final=False):
+        """Write the frames whose other cameras had `settle` s to arrive (every pending one if final)."""
         with self.lock:
-            ready = [b for b, seen in self.bucket_seen.items() if now - seen > self.a.settle]
+            ready = [b for b, seen in self.bucket_seen.items() if final or now - seen > self.a.settle]
             for b in sorted(ready):
                 imgs = self.pending.pop(b)
                 del self.bucket_seen[b]
@@ -186,14 +172,12 @@ class Recorder(Node):
                 self.csv.writerow([b, ";".join(group), *[f"{v:.6f}" for v in pose]])
                 self.frames_kept += 1
         self.csv_f.flush()
-        if self.a.duration and now - self.t0 > self.a.duration:
-            raise SystemExit
 
     def status(self):
         silent = [n for n, c in self.cams.items() if not c["images"]]
         if silent:
-            self.get_logger().warn("no images yet from " + ", ".join(f"{n} ({self.rig.image_topic(n)})" for n in silent))
-        self.get_logger().info(f"{self.frames_kept} frames kept | " + ", ".join(f"{k} {v}" for k, v in sorted(self.kept.items()))
+            self.log.warn("no images yet from " + ", ".join(f"{n} ({self.rig.image_topic(n)})" for n in silent))
+        self.log.info(f"{self.frames_kept} frames kept | " + ", ".join(f"{k} {v}" for k, v in sorted(self.kept.items()))
                                + ("" if self.odom else " | WAITING FOR ODOMETRY"))
 
     # ------------------------------------------------------------------ nominal calibration
@@ -226,14 +210,14 @@ class Recorder(Node):
             if T is not None:
                 rec["base_from_optical"] = T.tolist()
             else:
-                self.get_logger().warn(f"no mount for {name}: not on /tf_static and not in design_mounts")
+                self.log.warn(f"no mount for {name}: not on /tf_static and not in design_mounts")
             out[name] = rec
         with open(os.path.join(self.a.out, "nominal", "cameras.json"), "w") as f:
             json.dump({"base_frame": self.a.base_frame, "odom_topic": self.a.odom, "rig": self.rig.path,
                        "cameras": out}, f, indent=1)
         if from_design:
-            self.get_logger().info(f"mounts of {', '.join(from_design)} from {self.rig.design_mounts}")
-        self.get_logger().info(f"wrote nominal calibration for {len(out)} cameras; {self.frames_kept} frames kept")
+            self.log.info(f"mounts of {', '.join(from_design)} from {self.rig.design_mounts}")
+        self.log.info(f"wrote nominal calibration for {len(out)} cameras; {self.frames_kept} frames kept")
 
 
 def main():
@@ -250,6 +234,8 @@ def main():
     ap.add_argument("--sync-tol", type=float, help="s; images within this of each other are one frame (default: rig.yaml)")
     ap.add_argument("--settle", type=float, default=0.5, help="s to wait for a frame's other cameras")
     ap.add_argument("--duration", type=float, default=0.0, help="s; 0 = until Ctrl+C")
+    ap.add_argument("--bag", help="read this recorded bag (record_bag.sh) instead of live topics; needs "
+                    "`pip install rosbags`, not ROS")
     args = ap.parse_args()
     args.rig_obj = load_rig(args.rig)
     args.odom = args.odom or args.rig_obj.odom_topic
@@ -258,8 +244,47 @@ def main():
     unknown = set(args.cameras or ()) - set(args.rig_obj.cameras)
     if unknown:
         ap.error(f"not in {args.rig_obj.path}: {', '.join(sorted(unknown))}")
+    if args.bag:
+        run_bag(args)
+    else:
+        run_live(args)
+
+
+class PrintLog:
+    def info(self, m):
+        print(m, flush=True)
+
+    def warn(self, m):
+        print("WARN " + m, flush=True)
+
+
+def run_live(args):
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import CameraInfo, CompressedImage
+    from tf2_msgs.msg import TFMessage
+
     rclpy.init()
-    node = Recorder(args)
+    node = rclpy.create_node("calib_recorder")
+    rec = Recorder(args, node.get_logger())
+    img_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+    node.create_subscription(Odometry, args.odom, rec.on_odom, QoSProfile(depth=200))
+    node.create_subscription(TFMessage, "/tf_static", rec.on_tf,
+                             QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    for name in rec.cams:
+        node.create_subscription(CompressedImage, args.rig_obj.image_topic(name),
+                                 lambda msg, n=name: rec.on_image(n, msg, time.time()), img_qos)
+        node.create_subscription(CameraInfo, args.rig_obj.info_topic(name),
+                                 lambda msg, n=name: rec.on_info(n, msg), img_qos)
+    t0 = time.time()
+
+    def tick():
+        rec.flush(time.time())
+        if args.duration and time.time() - t0 > args.duration:
+            raise SystemExit
+    node.create_timer(0.2, tick)
+    node.create_timer(5.0, rec.status)
 
     def stop(*_):  # SIGTERM too: a recorder started in the background of a script ignores SIGINT
         raise KeyboardInterrupt
@@ -269,11 +294,55 @@ def main():
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
-        node.write_nominal()
-        node.csv_f.close()
+        rec.flush(time.time(), final=True)
+        rec.write_nominal()
+        rec.csv_f.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def run_bag(args):
+    """The same dataset from a recorded bag (record_bag.sh's MCAP, or sqlite3), read with the rosbags
+    package (pip install rosbags): no ROS installation or `ros2 bag play` needed. Messages are replayed in
+    the bag's receive-time order; frames settle in bag time."""
+    from pathlib import Path
+
+    from rosbags.highlevel import AnyReader
+    from rosbags.typesys import Stores, get_typestore
+
+    rec = Recorder(args, PrintLog())
+    rig = args.rig_obj
+    route = {args.odom: ("odom", None), "/tf_static": ("tf", None)}
+    for name in rec.cams:
+        route[rig.image_topic(name)] = ("image", name)
+        route[rig.info_topic(name)] = ("info", name)
+    with AnyReader([Path(args.bag)], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as r:
+        conns = [c for c in r.connections if c.topic in route]
+        missing = sorted(set(route) - {c.topic for c in conns})
+        if missing:
+            rec.log.warn(f"{args.bag} has none of: {', '.join(missing)}")
+        last_flush = None
+        for c, t, raw in r.messages(connections=conns):
+            kind, name = route[c.topic]
+            msg = r.deserialize(raw, c.msgtype)
+            now = t / 1e9
+            if kind == "image":
+                rec.on_image(name, msg, now)
+            elif kind == "info":
+                rec.on_info(name, msg)
+            elif kind == "odom":
+                rec.on_odom(msg)
+            else:
+                rec.on_tf(msg)
+            if last_flush is None or now - last_flush >= 0.2:
+                rec.flush(now)
+                last_flush = now
+    rec.flush(0.0, final=True)
+    rec.status()
+    rec.write_nominal()
+    rec.csv_f.close()
+
 
 
 if __name__ == "__main__":
