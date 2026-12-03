@@ -127,8 +127,8 @@ unchanged:
 ```yaml
 mounts:
   ros__parameters:
-    transforms: [TN_Front_L, ...]
-    TN_Front_L: {parent: base_link, child: TN_Front_L_optical, xyz: [...], quat_xyzw: [...]}
+    transforms: [fisheye_front_left, ...]
+    fisheye_front_left: {parent: base_link, child: fisheye_front_left, xyz: [...], quat_xyzw: [...]}
 ```
 
 Pick the child frame to match the camera driver:

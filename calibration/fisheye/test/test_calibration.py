@@ -35,7 +35,7 @@ def quat_to_mat(q):
 
 
 def write_rig(tmp_path, **changes):
-    d = yaml.safe_load(open(rig_config.DEFAULT))
+    d = yaml.safe_load(open(rig_config.SIM))  # the fixture's cameras
     d.update(changes)
     p = tmp_path / "rig.yaml"
     p.write_text(yaml.safe_dump(d))
@@ -46,9 +46,11 @@ def write_rig(tmp_path, **changes):
 def test_default_rig_loads():
     rig = rig_config.load(rig_config.DEFAULT)
     assert rig.ref_camera in rig.cameras
-    assert len(set(rig.cameras)) == len(rig.cameras)
-    assert rig.image_topic("A") == "/mebot/cam/A/image_raw/compressed"
-    assert rig.optical_frame("A") == "A_optical"
+    assert len(set(rig.cameras)) == len(rig.cameras) == 6
+    assert rig.image_topic("fisheye_front_left") == "/fisheye_front_left/image_raw/compressed"
+    assert rig.optical_frame("fisheye_front_left") == "fisheye_front_left_optical_frame"
+    sim = rig_config.load(rig_config.SIM)
+    assert sim.image_topic("A") == "/mebot/cam/A/image_raw/compressed" and sim.optical_frame("A") == "A_optical"
 
 
 def test_rig_rejects_repeats_and_unknown_ref(tmp_path):
@@ -101,7 +103,7 @@ def test_link_axes_are_rep103():
 
 
 def test_mounts_skip_unsolved_camera(tmp_path):
-    rig = rig_config.load(rig_config.DEFAULT)
+    rig = rig_config.load(rig_config.SIM)
     calib = json.load(open(FIXTURE))
     del calib["cameras"]["TN_Rear_R"]["base_from_optical"]
     names = [m[0] for m in mounts.mounts(calib, rig)]

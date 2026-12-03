@@ -2,7 +2,7 @@
 """The rig description (calibration/fisheye/rig.yaml): camera names, topics, frames, reference camera.
 
   from rig_config import load; rig = load()           # $FISHEYE_RIG, else ../rig.yaml
-  rig.cameras, rig.ref_camera, rig.image_topic("TN_Front_L"), ...
+  rig.cameras, rig.ref_camera, rig.image_topic("fisheye_front_left"), ...
 
 From the shell (calibrate.sh, kalibr_calib.sh):
   python3 calibrate/rig_config.py ref_camera           # one value
@@ -15,6 +15,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = os.path.join(os.path.dirname(HERE), "rig.yaml")
+SIM = os.path.join(os.path.dirname(HERE), "rig_sim.yaml")  # the RAMMS sim's rig
 REQUIRED = ("base_frame", "ref_camera", "odom_topic", "cameras", "image_topic", "info_topic", "optical_frame", "export_frame")
 
 

@@ -1,0 +1,21 @@
+# The fisheye rig being calibrated: which cameras, where their images and frames are, and what the
+# result attaches to. Every script reads this file (override with --rig or $FISHEYE_RIG).
+#
+# The RAMMS sim's six TechNexion S191 cameras as its RMSS -> ROS 2 bridge publishes them
+# (--rig rig_sim.yaml, or FISHEYE_RIG). The tests' fixture is a solved calibration of this rig.
+#
+# In the topic and frame strings, {name} is the camera's name.
+base_frame: base_link            # the robot frame the mounts are solved in (and odometry moves)
+ref_camera: TN_Front_L           # rig origin for camera-to-camera poses
+odom_topic: /mebot/odom/ground_truth   # sim ground truth; on the chair its wheel odometry
+sync_tol: 0.0                    # s; images within this form one frame (0 = identical stamps, the sim)
+cameras: [TN_Front_L, TN_Front_R, TN_Side_L, TN_Side_R, TN_Rear_L, TN_Rear_R]
+image_topic: /mebot/cam/{name}/image_raw/compressed   # sensor_msgs/CompressedImage (JPEG)
+info_topic: /mebot/cam/{name}/camera_info
+optical_frame: "{name}_optical"  # frame of the images (z forward, x right, y down); /tf_static gives its nominal pose
+# Exported mount (rammp-deployments config/robots/<robot>/transforms/cameras.yaml): base_frame -> export_frame.
+# The optical frame unless the driver publishes its own tree below another root, as the OAK image does.
+export_frame: "{name}_optical"
+export_axes: optical             # child frame axes: optical (z fwd, x right, y down) or link (x fwd, y left, z up)
+masks: ""                        # folder of <camera>.png, white = robot; empty = image-corner masks only
+nominal_focal: 727.0             # px; the S191 datasheet focal at 1920 x 1200, for Kalibr's focal guess
