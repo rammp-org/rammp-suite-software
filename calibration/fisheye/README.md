@@ -34,16 +34,15 @@ holds:
 - the robot masks folder;
 - the datasheet focal length.
 
-The defaults are the RAMMS sim's six cameras as its RMSS → ROS 2 bridge publishes them
-(`/mebot/cam/<name>/...`, odometry `/mebot/odom/ground_truth`).
+`rig.yaml` is the chair's six GMSL cameras as the `gmsl` camera image publishes them:
+`fisheye_<front|side|rear>_<left|right>` (left and right seen sitting in the chair; ports in
+`gmsl/README.md`), images on `/<name>/image_raw/compressed`, frames `<name>_optical_frame`, exported as
+`base_link → <name>` (link axes: the driver publishes `<name> → <name>_optical_frame` itself).
+`odom_topic` (`/base/odom`) and `sync_tol` (half a frame at 30 fps) still need checking on the robot,
+and `masks` once they exist.
 
-**Real chair:** the GMSL bringup will name the topics and frames. Until then `rig.yaml` is the sim's. When
-the driver exists, set:
-
-- `cameras`, `image_topic`, `info_topic` and `optical_frame` to the driver's;
-- `odom_topic` to the chair's wheel odometry;
-- `export_frame` / `export_axes` to the frame the driver roots its tree at (see Export);
-- `masks` once they exist.
+`rig_sim.yaml` is the RAMMS sim's rig (`/mebot/cam/<name>/...`, odometry `/mebot/odom/ground_truth`): pass
+`--rig rig_sim.yaml` or set `FISHEYE_RIG` to use it.
 
 ## 1. Collect
 
