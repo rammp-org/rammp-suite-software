@@ -160,29 +160,33 @@ def frames_from_dataset(ds, cams):
 
 
 def frames_from_bag(bag, rig, cams, fps, tol):
-    """Every `1/fps` s of the bag, one image per camera within `tol` s of the reference camera's."""
+    """Every `1/fps` s of the bag, one image per camera within `tol` s of the reference camera's. A reference
+    frame waits until every camera has an image at or after it, then takes each camera's nearest."""
+    from collections import deque
     from pathlib import Path
 
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
     topic = {rig.image_topic(c): c for c in cams}
-    latest, last_out = {}, None
+    buf = {c: deque(maxlen=6) for c in cams}
+    pending, last_out = deque(), None
     with AnyReader([Path(bag)], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as r:
         conns = [c for c in r.connections if c.topic in topic]
         for c, t, raw in r.messages(connections=conns):
             m = r.deserialize(raw, c.msgtype)
             cam = topic[c.topic]
-            latest[cam] = (m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, bytes(m.data))
-            if cam != rig.ref_camera or len(latest) < len(cams):
-                continue
-            t0 = latest[cam][0]
-            if last_out is not None and t0 - last_out < 1.0 / fps:
-                continue
-            if any(abs(latest[k][0] - t0) > tol for k in cams):
-                continue
-            last_out = t0
-            yield str(int(t0 * 1e9)), {k: cv2.imdecode(np.frombuffer(latest[k][1], np.uint8), cv2.IMREAD_COLOR) for k in cams}
+            st = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+            buf[cam].append((st, m.data))
+            if cam == rig.ref_camera and (last_out is None or st - last_out >= 1.0 / fps):
+                pending.append(st)
+                last_out = st
+            while pending and all(buf[k] and buf[k][-1][0] >= pending[0] for k in cams):
+                t0 = pending.popleft()
+                pick = {k: min(buf[k], key=lambda e: abs(e[0] - t0)) for k in cams}
+                if all(abs(e[0] - t0) <= tol for e in pick.values()):
+                    yield str(int(t0 * 1e9)), {k: cv2.imdecode(np.frombuffer(bytes(e[1]), np.uint8), cv2.IMREAD_COLOR)
+                                               for k, e in pick.items()}
 
 
 def main():
