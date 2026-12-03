@@ -1,0 +1,44 @@
+# Design fisheye mounts, layout rail_tail_balanced: the RAMMS sim's poses, not measured on the chair.
+# From mebot_camera_mounts_rail_tail_balanced.yaml (ramms-sim Scripts/calib/mount_report.py) by export/design_mounts.py.
+# base_link -> <camera> with link axes (x along the optical axis, y left, z up); the gmsl camera
+# node publishes <camera> -> <camera>_optical_frame. Sim base_link: floor at z = -0.055 m.
+# Lens centre (entrance pupil); yaw from straight ahead (+ left), down = tilt below horizontal:
+#   fisheye_front_left   xyz +0.032 +0.265 +0.410  yaw +0  down +10
+#   fisheye_front_right  xyz +0.032 -0.265 +0.410  yaw +0  down +10
+#   fisheye_side_left    xyz -0.350 +0.310 +0.410  yaw +105  down +40
+#   fisheye_side_right   xyz -0.350 -0.310 +0.410  yaw -105  down +40
+#   fisheye_rear_left    xyz -0.393 +0.265 +0.410  yaw +135  down -10
+#   fisheye_rear_right   xyz -0.393 -0.265 +0.410  yaw -135  down -10
+mounts:
+  ros__parameters:
+    transforms: [fisheye_front_left, fisheye_front_right, fisheye_side_left, fisheye_side_right, fisheye_rear_left, fisheye_rear_right]
+    fisheye_front_left:
+      parent: base_link
+      child: fisheye_front_left
+      xyz: [0.0320, 0.2650, 0.4100]
+      quat_xyzw: [0.000000000, 0.087155743, 0.000000000, 0.996194698]
+    fisheye_front_right:
+      parent: base_link
+      child: fisheye_front_right
+      xyz: [0.0320, -0.2650, 0.4100]
+      quat_xyzw: [0.000000000, 0.087155743, 0.000000000, 0.996194698]
+    fisheye_side_left:
+      parent: base_link
+      child: fisheye_side_left
+      xyz: [-0.3500, 0.3100, 0.4100]
+      quat_xyzw: [-0.271342823, 0.208208671, 0.745508280, 0.572048623]
+    fisheye_side_right:
+      parent: base_link
+      child: fisheye_side_right
+      xyz: [-0.3500, -0.3100, 0.4100]
+      quat_xyzw: [0.271342823, 0.208208671, -0.745508280, 0.572048623]
+    fisheye_rear_left:
+      parent: base_link
+      child: fisheye_rear_left
+      xyz: [-0.3930, 0.2650, 0.4100]
+      quat_xyzw: [0.080521407, -0.033353059, 0.920363892, 0.381227206]
+    fisheye_rear_right:
+      parent: base_link
+      child: fisheye_rear_right
+      xyz: [-0.3930, -0.2650, 0.4100]
+      quat_xyzw: [-0.080521407, -0.033353059, -0.920363892, 0.381227206]

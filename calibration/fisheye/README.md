@@ -32,14 +32,36 @@ holds:
 - the reference camera, odometry topic and base frame;
 - the frame each mount is exported to (`export_frame`, `export_axes`);
 - the robot masks folder;
-- the datasheet focal length.
+- the datasheet focal length;
+- the design mounts file (`design_mounts`), for cameras `/tf_static` has no mount for.
 
 `rig.yaml` is the chair's six GMSL cameras as the `gmsl` camera image publishes them:
 `fisheye_<front|side|rear>_<left|right>` (left and right seen sitting in the chair; ports in
 `gmsl/README.md`), images on `/<name>/image_raw/compressed`, frames `<name>_optical_frame`, exported as
 `base_link → <name>` (link axes: the driver publishes `<name> → <name>_optical_frame` itself).
-`odom_topic` (`/base/odom`) and `sync_tol` (half a frame at 30 fps) still need checking on the robot,
-and `masks` once they exist.
+`odom_topic` is `/base/odom` (checked on snorlax). `sync_tol` (half a frame at 30 fps) still needs
+checking on recorded data, and `masks` once they exist.
+
+**Design mounts (`design/`).** The robot's `transforms/cameras.yaml` has no fisheyes yet, so
+`/tf_static` gives no `base_link → fisheye_*` mount. The recorder then takes each camera's from
+`design_mounts` and records which in `nominal/cameras.json` (`base_from_optical_source`). The pipeline
+needs these as a start: initial camera translations, the ground plane's "up", and the rig height.
+
+| File | Side cameras | The rest (both) |
+| --- | --- | --- |
+| `design/rail_tail_balanced.yaml` (default) | yaw ±105°, 40° down | fronts (+3.2, ±26.5) cm, yaw 0°, 10° down; rears (−39.3, ±26.5) cm, yaw ±135°, 10° up; sides at (−35, ±31) cm; all lenses at z 41 cm |
+| `design/rail_tail_beside.yaml` | yaw ±90°, 30° down | same |
+
+- **Point `design_mounts` at the layout on the chair.** If it's unsure, the calibration tells: the
+  report's side-camera rotation error against nominal is ~15° under the wrong one and small under the
+  right one.
+- **The poses are the RAMMS sim's** (ramms-sim `doc/mebot_camera_mounts_<layout>.{png,md}`), whose
+  `base_link` has the floor at z = −5.5 cm. Check that the chair's `base_link` is the same, and measure
+  `fisheye_front_left`'s lens height above the floor (46.5 cm by design): it is used as the rig height.
+- Same format as the robot's `cameras.yaml`: append the six entries there, and add their names to
+  `transforms`, to publish them on `/tf_static`. A recorded `/tf_static` mount beats the design file.
+- Regenerate with `export/design_mounts.py <ramms-sim>/doc/mebot_camera_mounts_<layout>.yaml --out
+  design/<layout>.yaml`.
 
 `rig_sim.yaml` is the RAMMS sim's rig (`/mebot/cam/<name>/...`, odometry `/mebot/odom/ground_truth`): pass
 `--rig rig_sim.yaml` or set `FISHEYE_RIG` to use it.
@@ -62,6 +84,12 @@ Options:
 - `--odom`, `--duration`.
 
 The recorder warns while a camera has sent no images.
+
+**From a bag.** The recorder reads live topics, so play the bag into it:
+`collect/collect.sh ~/calib/lab_01 &`, then `ros2 bag play <bag>`, then Ctrl+C the recorder once the
+bag has played. Record the bag at full resolution (`jpeg_scale:=1.0`; 15 fps is plenty) with:
+`/fisheye_*/image_raw/compressed`, `/fisheye_*/camera_info`, `/base/odom`, `/tf_static` (plus `/tf`,
+`/base/imu`).
 
 ```
 <dataset>/images/<cam>/<stamp_ns>.jpg   identical names across a frame's cameras
@@ -154,7 +182,7 @@ The sim has advantages the robot won't: perfect odometry, the exact lens model, 
 
 ## Not done yet
 
-- **Camera bringup:** the GMSL driver image comes on its own branch. `rig.yaml` then gets the real names.
+- **Which layout is on the chair**, and the measured lens heights (see Design mounts above).
 - **Robot masks for the chair:** no masks ship here, because the sim's show the sim robot. Until the
   cameras are mounted and masks are made from their images, `make_masks.py` masks only the image corners
   and warns. The chair's own body can pull the solution, so don't use a calibration solved without masks.

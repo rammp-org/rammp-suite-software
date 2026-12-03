@@ -21,10 +21,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "calibrate"))
-from rig_config import load as load_rig  # noqa: E402
-
-# optical_from_link: the link frame's x/y/z axes (forward, left, up) in optical coordinates
-OPTICAL_FROM_LINK = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+from rig_config import OPTICAL_FROM_LINK, load as load_rig  # noqa: E402,F401
 
 
 def quat_xyzw(R):

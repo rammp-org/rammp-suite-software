@@ -14,6 +14,10 @@ Output (COLMAP rig layout: identical file names across a frame's cameras):
   <out>/nominal/cameras.json  per camera: width, height, K, D, model, base_link <- optical (4x4)
                               (ground truth in the sim, design values on the real robot)
 
+The mounts come from /tf_static. A camera /tf_static has no mount for (the chair's fisheyes, until the
+robot's cameras.yaml has them) takes rig.yaml's design_mounts instead; the recorder logs which.
+Recording from a bag: run this, then `ros2 bag play <bag>`, and Ctrl+C once the bag has played.
+
 Run with ROS 2's Python (python3 -s skips the clashing user site-packages):
   bash -c 'source /opt/ros/humble/setup.bash; python3 -s collect/record_rig.py --out <dir>'
 Stop with Ctrl+C (or --duration).
@@ -38,7 +42,7 @@ from sensor_msgs.msg import CameraInfo, CompressedImage
 from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calibrate"))
-from rig_config import load as load_rig  # noqa: E402
+from rig_config import design_base_from_optical, load as load_rig  # noqa: E402
 
 
 def quat_to_mat(q):
@@ -205,6 +209,7 @@ class Recorder(Node):
 
     def write_nominal(self):
         out = {}
+        design, from_design = design_base_from_optical(self.rig), []
         for name, c in self.cams.items():
             info = c["info"]
             rec = {}
@@ -212,12 +217,22 @@ class Recorder(Node):
                 rec.update(width=info.width, height=info.height, model=info.distortion_model,
                            K=list(info.k), D=list(info.d), frame_id=info.header.frame_id)
             T = self.base_from(self.rig.optical_frame(name), self.a.base_frame)
+            if T is None and name in design:
+                T = design[name]
+                rec["base_from_optical_source"] = self.rig.design_mounts
+                from_design.append(name)
+            elif T is not None:
+                rec["base_from_optical_source"] = "/tf_static"
             if T is not None:
                 rec["base_from_optical"] = T.tolist()
+            else:
+                self.get_logger().warn(f"no mount for {name}: not on /tf_static and not in design_mounts")
             out[name] = rec
         with open(os.path.join(self.a.out, "nominal", "cameras.json"), "w") as f:
             json.dump({"base_frame": self.a.base_frame, "odom_topic": self.a.odom, "rig": self.rig.path,
                        "cameras": out}, f, indent=1)
+        if from_design:
+            self.get_logger().info(f"mounts of {', '.join(from_design)} from {self.rig.design_mounts}")
         self.get_logger().info(f"wrote nominal calibration for {len(out)} cameras; {self.frames_kept} frames kept")
 
 

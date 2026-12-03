@@ -11,6 +11,7 @@ From the shell (calibrate.sh, kalibr_calib.sh):
 import os
 import sys
 
+import numpy as np
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +43,9 @@ class Rig:
             raise ValueError(f"{path}: ref_camera {self.ref_camera} is not in cameras")
         if self.masks and not os.path.isabs(self.masks):
             self.masks = os.path.normpath(os.path.join(os.path.dirname(path), self.masks))
+        self.design_mounts = d.get("design_mounts") or ""  # mounts file of design poses; "" = none
+        if self.design_mounts and not os.path.isabs(self.design_mounts):
+            self.design_mounts = os.path.normpath(os.path.join(os.path.dirname(path), self.design_mounts))
 
     def image_topic(self, name):
         return self._t["image_topic"].format(name=name)
@@ -54,6 +58,52 @@ class Rig:
 
     def export_frame(self, name):
         return self._t["export_frame"].format(name=name)
+
+
+# optical_from_link: the link frame's x/y/z axes (forward, left, up) in optical coordinates
+OPTICAL_FROM_LINK = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+
+
+def quat_to_mat(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def read_mounts(path):
+    """A mounts.yaml file (export/mounts.py, design/, a robot's transforms/cameras.yaml) ->
+    {name: (parent, child, 4x4 parent_from_child)}."""
+    with open(path) as f:
+        p = yaml.safe_load(f)["mounts"]["ros__parameters"]
+    out = {}
+    for name in p["transforms"]:
+        m = p[name]
+        T = np.eye(4)
+        T[:3, :3] = quat_to_mat(m["quat_xyzw"])
+        T[:3, 3] = m["xyz"]
+        out[name] = (m["parent"], m["child"], T)
+    return out
+
+
+def design_base_from_optical(rig):
+    """{camera: 4x4 base_frame <- optical} from rig.design_mounts (empty without one). The mounts' child
+    frames are the rig's export_frame with its export_axes."""
+    if not rig.design_mounts:
+        return {}
+    by_child = {child: (parent, T) for parent, child, T in read_mounts(rig.design_mounts).values()}
+    out = {}
+    for cam in rig.cameras:
+        parent, T = by_child.get(rig.export_frame(cam), (None, None))
+        if T is None:
+            continue
+        if parent != rig.base_frame:
+            raise ValueError(f"{rig.design_mounts}: {cam} is mounted on {parent}, not {rig.base_frame}")
+        T = T.copy()
+        if rig.export_axes == "link":
+            T[:3, :3] = T[:3, :3] @ OPTICAL_FROM_LINK.T
+        out[cam] = T
+    return out
 
 
 def load(path=None):

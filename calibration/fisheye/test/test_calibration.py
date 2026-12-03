@@ -145,3 +145,55 @@ def test_fixture_rig_is_consistent():
         assert np.allclose(T[:3, :3] @ T[:3, :3].T, np.eye(3), atol=1e-9)
         cam_from_ref = np.linalg.inv(T) @ Tref
         assert np.allclose(cam_from_ref[:3, :3], np.array(c["cam_from_ref"])[:3, :3], atol=1e-6), name
+
+
+# ---------------------------------------------------------------------------- design mounts
+design_mounts = module("export/design_mounts.py")
+SIM_DOC = "/mnt/xwing/Software/ramms-sim/doc"  # optional: the sim's mount reports, when checked out here
+
+
+@pytest.mark.parametrize("layout", ["rail_tail_balanced", "rail_tail_beside"])
+def test_design_mounts_are_the_rig(layout):
+    rig = rig_config.load(rig_config.DEFAULT)
+    m = rig_config.read_mounts(os.path.join(ROOT, "design", f"{layout}.yaml"))
+    assert sorted(m) == sorted(rig.cameras)
+    for name, (parent, child, T) in m.items():
+        assert parent == rig.base_frame and child == rig.export_frame(name)
+        assert np.allclose(T[:3, :3] @ T[:3, :3].T, np.eye(3), atol=1e-8)
+        assert abs(T[2, 3] - 0.41) < 1e-9  # all lenses at one height
+        assert np.sign(T[1, 3]) == (1 if name.endswith("_left") else -1)
+
+
+def test_design_mounts_match_sim_optical_quats():
+    """The rpy -> link -> optical chain reproduces the sim report's own base_link <- optical quaternions."""
+    path = os.path.join(SIM_DOC, "mebot_camera_mounts_rail_tail_balanced.yaml")
+    if not os.path.exists(path):
+        pytest.skip("ramms-sim not checked out")
+    report = yaml.safe_load(open(path))
+    rig = rig_config.load(rig_config.DEFAULT)
+    rig.design_mounts = os.path.join(ROOT, "design", "rail_tail_balanced.yaml")
+    T = rig_config.design_base_from_optical(rig)
+    for sim, cam in report["design"].items():
+        want = quat_to_mat(cam["quat_base_from_optical_xyzw"])
+        assert np.allclose(T[design_mounts.NAMES[sim]][:3, :3], want, atol=1e-6), sim
+        assert np.allclose(T[design_mounts.NAMES[sim]][:3, 3], cam["xyz_m"])
+
+
+@pytest.mark.parametrize("layout", ["rail_tail_balanced", "rail_tail_beside"])
+def test_design_files_are_regenerated(layout):
+    path = os.path.join(SIM_DOC, f"mebot_camera_mounts_{layout}.yaml")
+    if not os.path.exists(path):
+        pytest.skip("ramms-sim not checked out")
+    text = design_mounts.render(yaml.safe_load(open(path)), layout, os.path.basename(path))
+    assert text == open(os.path.join(ROOT, "design", f"{layout}.yaml")).read()
+
+
+def test_design_front_cameras_look_forward_and_down():
+    rig = rig_config.load(rig_config.DEFAULT)
+    T = rig_config.design_base_from_optical(rig)
+    z = T["fisheye_front_left"][:3, 2]  # optical axis in base_link
+    assert z[0] > 0.98 and abs(math.degrees(math.asin(-z[2])) - 10) < 1e-6
+
+
+def test_no_design_mounts(tmp_path):
+    assert rig_config.design_base_from_optical(rig_config.load(write_rig(tmp_path))) == {}
