@@ -234,8 +234,8 @@ def main():
     ap.add_argument("--sync-tol", type=float, help="s; images within this of each other are one frame (default: rig.yaml)")
     ap.add_argument("--settle", type=float, default=0.5, help="s to wait for a frame's other cameras")
     ap.add_argument("--duration", type=float, default=0.0, help="s; 0 = until Ctrl+C")
-    ap.add_argument("--bag", help="read this recorded bag (record_bag.sh) instead of live topics; needs "
-                    "`pip install rosbags`, not ROS")
+    ap.add_argument("--bag", help="read this recorded bag (record_bag.sh) instead of live topics, with "
+                    "rosbags (pip install rosbags) or, without it, ROS 2's rosbag2_py")
     args = ap.parse_args()
     args.rig_obj = load_rig(args.rig)
     args.odom = args.odom or args.rig_obj.odom_topic
@@ -302,42 +302,71 @@ def run_live(args):
             rclpy.shutdown()
 
 
+def bag_messages(path, topics, log):
+    """(topic, message, receive time ns) for `topics` in a bag, in receive-time order. Read with the rosbags
+    package (pip install rosbags; no ROS needed) when it is installed, else with ROS 2's own rosbag2_py (on
+    the robot: then the dataset can be made there and only the keyframes copied)."""
+    try:
+        from rosbags.highlevel import AnyReader
+        from rosbags.typesys import Stores, get_typestore
+    except ImportError:
+        AnyReader = None
+    if AnyReader is not None:
+        from pathlib import Path
+
+        with AnyReader([Path(path)], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as r:
+            conns = [c for c in r.connections if c.topic in topics]
+            missing = sorted(set(topics) - {c.topic for c in conns})
+            if missing:
+                log.warn(f"{path} has none of: {', '.join(missing)}")
+            for c, t, raw in r.messages(connections=conns):
+                yield c.topic, r.deserialize(raw, c.msgtype), t
+        return
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+
+    meta = rosbag2_py.Info().read_metadata(path, "")
+    r = rosbag2_py.SequentialReader()
+    r.open(rosbag2_py.StorageOptions(uri=path, storage_id=meta.storage_identifier),
+           rosbag2_py.ConverterOptions("cdr", "cdr"))
+    types = {t.name: t.type for t in r.get_all_topics_and_types()}
+    present = sorted(set(topics) & set(types))
+    missing = sorted(set(topics) - set(types))
+    if missing:
+        log.warn(f"{path} has none of: {', '.join(missing)}")
+    r.set_filter(rosbag2_py.StorageFilter(topics=present))
+    cls = {t: get_message(types[t]) for t in present}
+    while r.has_next():
+        topic, raw, t = r.read_next()
+        yield topic, deserialize_message(raw, cls[topic]), t
+
+
 def run_bag(args):
-    """The same dataset from a recorded bag (record_bag.sh's MCAP, or sqlite3), read with the rosbags
-    package (pip install rosbags): no ROS installation or `ros2 bag play` needed. Messages are replayed in
-    the bag's receive-time order; frames settle in bag time."""
-    from pathlib import Path
-
-    from rosbags.highlevel import AnyReader
-    from rosbags.typesys import Stores, get_typestore
-
+    """The same dataset from a recorded bag (record_bag.sh's MCAP, or sqlite3), without `ros2 bag play`
+    (bag_messages: rosbags or rosbag2_py). Messages are replayed in the bag's receive-time order; frames
+    settle in bag time."""
     rec = Recorder(args, PrintLog())
     rig = args.rig_obj
     route = {args.odom: ("odom", None), "/tf_static": ("tf", None)}
     for name in rec.cams:
         route[rig.image_topic(name)] = ("image", name)
         route[rig.info_topic(name)] = ("info", name)
-    with AnyReader([Path(args.bag)], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as r:
-        conns = [c for c in r.connections if c.topic in route]
-        missing = sorted(set(route) - {c.topic for c in conns})
-        if missing:
-            rec.log.warn(f"{args.bag} has none of: {', '.join(missing)}")
-        last_flush = None
-        for c, t, raw in r.messages(connections=conns):
-            kind, name = route[c.topic]
-            msg = r.deserialize(raw, c.msgtype)
-            now = t / 1e9
-            if kind == "image":
-                rec.on_image(name, msg, now)
-            elif kind == "info":
-                rec.on_info(name, msg)
-            elif kind == "odom":
-                rec.on_odom(msg)
-            else:
-                rec.on_tf(msg)
-            if last_flush is None or now - last_flush >= 0.2:
-                rec.flush(now)
-                last_flush = now
+    last_flush = None
+    for topic, msg, t in bag_messages(args.bag, route, rec.log):
+        kind, name = route[topic]
+        now = t / 1e9
+        if kind == "image":
+            rec.on_image(name, msg, now)
+        elif kind == "info":
+            rec.on_info(name, msg)
+        elif kind == "odom":
+            rec.on_odom(msg)
+        else:
+            rec.on_tf(msg)
+        if last_flush is None or now - last_flush >= 0.2:
+            rec.flush(now)
+            last_flush = now
     rec.flush(0.0, final=True)
     rec.status()
     rec.write_nominal()
