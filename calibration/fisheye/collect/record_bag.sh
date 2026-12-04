@@ -77,8 +77,11 @@ py live --out "$out" --duration "$([ "$duration" = 0 ] && echo 300 || echo "$dur
 mapfile -t topics < <(py topics "${check[@]}")
 bag="$out/$(date +%F_%H%M%S)"
 # --duration: SIGINT after that long, as Ctrl+C would (Humble's `record -d` splits the bag, it doesn't stop).
+# --foreground keeps the recorder in the terminal's foreground: without it, timeout runs it in a background
+# process group, where Ctrl+C never reaches it and the kernel stops it (state T) as soon as it touches the
+# terminal, so it records nothing and never ends.
 limit=()
-[ "$duration" = 0 ] || limit=(timeout -s INT "$duration")
+[ "$duration" = 0 ] || limit=(timeout --foreground -s INT "$duration")
 echo "== recording ${#topics[@]} topics into $bag (Ctrl+C to stop)"
 # Ctrl+C goes to the recorder too, which closes the bag; the trap (a handler, not an ignore, so the
 # recorder keeps the default) only stops this script from exiting before it checks the bag.
