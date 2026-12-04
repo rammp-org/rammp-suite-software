@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Record what a calibration needs into one ROS 2 bag, on the robot. Ctrl+C to stop.
 #
-#   collect/record_bag.sh <out dir> [--target] [--duration S] [--only G ...] [--with G ...] [--topic T ...] [--rig F]
+#   collect/record_bag.sh <out dir> [--target] [--duration S] [--min-fps N] [--only G ...] [--with G ...] [--topic T ...] [--rig F]
 #
 # Topic groups (collect/bag_check.py has the lists):
 #   fisheye  the six GMSL fisheyes: images + camera_info (rig.yaml)
@@ -11,11 +11,12 @@
 # Default: fisheye arm wrist scene base, enough to calibrate the fisheyes against each other, against
 # the arm base (a target on the gripper, or the wrist camera at known poses), and the wrist and scene
 # cameras against them. --only fisheye base: the fisheye drive alone. --topic adds any other topic.
-# With full-size fisheyes that is ~78 MB/s: ~19 GB for 4 min.
+# With full-size fisheyes at jpeg_quality 90 that is ~290 MB/s: ~70 GB for 4 min.
 #
 # Bag: <out dir>/<YYYY-MM-DD_HHMMSS>/, MCAP (BAG_STORAGE=sqlite3 for rosbag2's default). Before recording
 # it listens 5 s and stops on a failure:
-#   - a fisheye below 25 fps;
+#   - a fisheye below 25 fps (--min-fps N to accept less: the cameras are free-running, so at a lower rate
+#     their frames are further apart in time; drive slower);
 #   - a selected camera or the joint states silent;
 #   - odometry silent on a drive (not with --target: parked robot);
 #   - too little disk for --duration.
@@ -42,13 +43,14 @@
 #   calibrate/calibrate.sh <dataset>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="${1:?usage: record_bag.sh <out dir> [--target] [--duration S] [--only G ...] [--with G ...] [--topic T ...] [--rig F]}"
+out="${1:?usage: record_bag.sh <out dir> [--target] [--duration S] [--min-fps N] [--only G ...] [--with G ...] [--topic T ...] [--rig F]}"
 shift
 check=() duration=0 groups=(fisheye arm wrist scene base) extra=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--target) check+=(--target); shift ;;
 	--duration) duration=$2; shift 2 ;;
+	--min-fps) check+=(--min-fps "$2"); shift 2 ;;
 	--rig) export FISHEYE_RIG=$2; shift 2 ;;
 	--only) groups=(); shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do groups+=("$1"); shift; done ;;
 	--with) shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do groups+=("$1"); shift; done ;;
