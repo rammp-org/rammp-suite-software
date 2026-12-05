@@ -3,7 +3,7 @@
 #
 # The node is C++ (gmsl_camera_cpp/): a Python version took ~60% of a core per camera at 30 fps on
 # snorlax, nearly all of it moving frames through the interpreter; this one takes ~4%.
-FROM ghcr.io/rammp-org/rammp-base:2.3.0-jp6 AS base
+FROM ghcr.io/rammp-org/rammp-base:2.4.0-jp6 AS base
 
 # Stock GStreamer. NVIDIA's elements (nvv4l2camerasrc, nvvidconv, nvjpegenc) and the libraries under
 # them are not installed here: the NVIDIA container runtime mounts the host's, which match the host's L4T
